@@ -64,6 +64,8 @@ shows a dot while an update is waiting.
 
 The in-app updater covers Windows, macOS and Linux. On macOS, move Silas to Applications first: it can't
 replace itself while it runs from the `.dmg`. A release without a macOS build isn't offered there.
+After an update macOS may ask for your keychain password; choose **Always Allow** so Silas can use the keys and
+sign-ins you saved.
 
 ## Connect Google
 

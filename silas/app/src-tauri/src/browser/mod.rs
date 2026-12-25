@@ -85,6 +85,7 @@ struct Page {
 
 /// The one browser profile every bot's pane uses, so a site signed in once is signed in for all
 /// bots. The first time, the most recently used per-bot profile becomes it, keeping its sign-ins.
+#[cfg(any(not(target_os = "macos"), test))]
 fn shared_profile(data_dir: &Path) -> PathBuf {
     let root = data_dir.join("browser");
     let shared = root.join(SHARED_PROFILE);
@@ -98,6 +99,7 @@ fn shared_profile(data_dir: &Path) -> PathBuf {
     shared
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 fn latest_profile(root: &Path) -> Option<PathBuf> {
     std::fs::read_dir(root)
         .ok()?
