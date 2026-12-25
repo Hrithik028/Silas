@@ -1,5 +1,6 @@
 <script lang="ts">
   import { openExternal } from "../../lib/links";
+  import { isMac } from "../../lib/platform";
   import { remote } from "../../lib/remote";
   import { updates } from "../../lib/updates.svelte";
   import Icon from "../Icon.svelte";
@@ -82,6 +83,9 @@
     <p class="note">Install it on the computer that runs Silas; this phone uses the new version once it restarts.</p>
   {:else if latest}
     <p class="note">Silas downloads the update, checks its signature, installs it without a setup window, then restarts. Your bots and chats stay as they are.</p>
+    {#if isMac}
+      <p class="note">If macOS then asks for your keychain password, choose Always Allow so Silas can use the keys and sign-ins you saved.</p>
+    {/if}
   {/if}
 </section>
 

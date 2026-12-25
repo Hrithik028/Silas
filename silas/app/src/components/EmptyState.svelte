@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { shortcutLabel } from "../lib/platform";
   import { app } from "../lib/state.svelte";
   import BotAvatar from "./BotAvatar.svelte";
 </script>
@@ -23,7 +24,7 @@
     <button class="btn primary" onclick={() => app.newGroup()}>Start a group</button>
   {:else}
     <h1>Pick a conversation</h1>
-    <p>Choose a chat on the left, or search across everything with Ctrl K.</p>
+    <p>Choose a chat on the left, or search across everything with {shortcutLabel("K")}.</p>
   {/if}
 </div>
 

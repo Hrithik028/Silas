@@ -11,7 +11,10 @@ use std::{
 
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::Value;
-use silas_core::model::{Message, Provider};
+use silas_core::{
+    model::{Message, Provider},
+    programs,
+};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::Command,
@@ -55,20 +58,15 @@ impl SearchEnv {
     }
 }
 
-/// Apps started from the macOS Finder or a Linux desktop launcher do not get the shell's PATH, so
-/// the usual install locations of both CLIs are searched after PATH.
 fn candidates(name: &str, search: &SearchEnv) -> Vec<PathBuf> {
     let executable = format!("{name}{}", env::consts::EXE_SUFFIX);
     let mut dirs: Vec<PathBuf> =
         search.path.iter().flat_map(env::split_paths).filter(|p| p.is_absolute()).collect();
-    if let Some(home) = search.home.as_ref().map(PathBuf::from) {
-        dirs.push(home.join(".local/bin"));
-        if !cfg!(windows) {
-            dirs.extend([home.join(".claude/local"), home.join(".npm-global/bin"), home.join(".bun/bin"), home.join(".volta/bin")]);
-        }
-    }
-    if !cfg!(windows) {
-        dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from));
+    let home = search.home.as_ref().map(Path::new);
+    if cfg!(windows) {
+        dirs.extend(home.map(|home| home.join(".local/bin")));
+    } else {
+        dirs.extend(programs::install_folders(home));
     }
     let mut paths: Vec<_> = dirs.into_iter().map(|dir| dir.join(&executable)).collect();
     if cfg!(windows) && name == "codex" {
@@ -118,7 +116,7 @@ fn version(output: &str) -> Option<Version> {
 
 async fn check_version(provider: Provider, path: PathBuf) -> bool {
     let read = async {
-        let mut command = Command::new(&path);
+        let mut command = plan_command(&path);
         command.arg("--version");
         let dir = tempfile::tempdir()?;
         run(command, dir.path(), &[], LOGIN_LIMIT, |_| Ok(())).await
@@ -165,7 +163,14 @@ pub fn has_tools(provider: Provider) -> bool {
 pub(crate) fn client(provider: Provider) -> Result<Command> {
     let name = cli_name(provider)?;
     let path = cli_path(provider)?.with_context(|| format!("Install the official {name} CLI, then reopen Silas."))?;
-    let mut command = Command::new(path);
+    Ok(plan_command(&path))
+}
+
+fn plan_command(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    if let Some(path) = programs::search_path() {
+        command.env("PATH", path);
+    }
     // Subscription runs must never inherit credentials for usage-based billing or custom gateways.
     for key in [
         "OPENAI_API_KEY",
@@ -182,7 +187,7 @@ pub(crate) fn client(provider: Provider) -> Result<Command> {
     ] {
         command.env_remove(key);
     }
-    Ok(command)
+    command
 }
 
 /// Opens the CLI's own interactive sign-in; it opens the browser and finishes on its own.
@@ -547,6 +552,21 @@ mod tests {
         if cfg!(target_os = "macos") {
             assert!(found.contains(&PathBuf::from("/opt/homebrew/bin/claude")));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finds_npm_installs_under_nvm_and_runs_them_with_the_search_path() {
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join(".nvm/versions/node/v22.10.0/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("node"), "").unwrap();
+        let search = SearchEnv { path: Some("/usr/bin:/bin".into()), home: Some(home.path().into()), appdata: None };
+        assert!(candidates("codex", &search).contains(&bin.join("codex")));
+
+        let command = plan_command(&bin.join("codex"));
+        let path = command.as_std().get_envs().find(|(name, _)| *name == "PATH").and_then(|(_, value)| value);
+        assert_eq!(path, programs::search_path().as_deref());
     }
 
     #[test]

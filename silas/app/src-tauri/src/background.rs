@@ -4,7 +4,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, State, Window, WindowEvent, Wry};
+use tauri::{AppHandle, Manager, RunEvent, State, Window, WindowEvent, Wry};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
 use crate::routines::run::{notify, Note};
@@ -32,10 +32,28 @@ pub fn second_launch(app: &AppHandle, args: Vec<String>, _folder: String) {
 }
 
 pub fn show(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    let _ = app.show();
     if let Some(window) = app.get_window(MAIN_WEBVIEW) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+    }
+}
+
+/// Hides the whole app on macOS, so that the app used before comes to the front and the Dock icon brings Silas back.
+fn hide(window: &Window) -> tauri::Result<()> {
+    #[cfg(target_os = "macos")]
+    return window.app_handle().hide();
+    #[cfg(not(target_os = "macos"))]
+    window.hide()
+}
+
+/// macOS asks a running app to open its window again when its Dock icon is clicked.
+pub fn on_run_event(_app: &AppHandle, _event: RunEvent) {
+    #[cfg(target_os = "macos")]
+    if let RunEvent::Reopen { .. } = _event {
+        show(_app);
     }
 }
 
@@ -89,7 +107,7 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         app.exit(0);
     }
     let WindowEvent::CloseRequested { api, .. } = event else { return };
-    if window.label() != MAIN_WEBVIEW || app.tray_by_id(TRAY).is_none() || !keeps_running(app) || window.hide().is_err() {
+    if window.label() != MAIN_WEBVIEW || app.tray_by_id(TRAY).is_none() || !keeps_running(app) || hide(window).is_err() {
         return;
     }
     api.prevent_close();
@@ -105,7 +123,13 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         first
     };
     if first {
-        let place = if cfg!(windows) { "near the clock" } else { "in the system tray" };
+        let place = if cfg!(windows) {
+            "near the clock"
+        } else if cfg!(target_os = "macos") {
+            "in the menu bar"
+        } else {
+            "in the system tray"
+        };
         notify(app, &Note { title: "Silas is still running".into(), body: format!("Your routines keep going. To close Silas, right-click its icon {place} and choose Quit. You can change this in Settings > You.") });
     }
 }

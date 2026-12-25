@@ -5,6 +5,7 @@
   import { onMount } from "svelte";
   import { api, errorText } from "../../lib/api";
   import { pickFolder } from "../../lib/links";
+  import { isMac } from "../../lib/platform";
   import { remote } from "../../lib/remote";
   import type { AppSettings, BackgroundSettings } from "../../lib/types";
 
@@ -21,6 +22,7 @@
 
   let background = $state<BackgroundSettings | null>(null);
   const windows = navigator.userAgent.includes("Windows");
+  const tray = isMac ? "menu bar" : "system tray";
 
   async function setBackground(change: Partial<BackgroundSettings>) {
     try {
@@ -115,14 +117,14 @@
     <label class="toggle">
       <span>
         <strong>Keep running when I close the window</strong>
-        <small>Silas stays in the system tray{windows ? ", near the clock," : ""} so routines go on. To close it fully, right-click its icon and choose Quit.</small>
+        <small>Silas stays in the {tray}{windows ? ", near the clock," : ""} so routines go on. To close it fully, right-click its icon and choose Quit.</small>
       </span>
       <input type="checkbox" class="switch" checked={background.keepRunning} onchange={(e) => setBackground({ keepRunning: e.currentTarget.checked })} />
     </label>
     <label class="toggle">
       <span>
         <strong>{windows ? "Start Silas when Windows starts" : "Start Silas when this computer starts"}</strong>
-        <small>It starts quietly in the system tray, without opening the window.</small>
+        <small>It starts quietly in the {tray}, without opening the window.</small>
       </span>
       <input type="checkbox" class="switch" checked={background.startWithComputer} onchange={(e) => setBackground({ startWithComputer: e.currentTarget.checked })} />
     </label>

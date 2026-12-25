@@ -10,6 +10,7 @@
     stripMarkdown,
     timeLabel,
   } from "../lib/format";
+  import { holdsShortcutKey, shortcutLabel } from "../lib/platform";
   import { app, type Scope } from "../lib/state.svelte";
   import type { Bot, Chat, SearchHit } from "../lib/types";
   import Brand from "./Brand.svelte";
@@ -100,7 +101,7 @@
   }
 
   function onKey(event: KeyboardEvent) {
-    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+    if (holdsShortcutKey(event) && event.key.toLowerCase() === "k") {
       event.preventDefault();
       searchInput?.focus();
     }
@@ -150,7 +151,7 @@
         <Icon name="x" size={13} />
       </button>
     {:else}
-      <kbd>Ctrl K</kbd>
+      <kbd>{shortcutLabel("K")}</kbd>
     {/if}
   </label>
 

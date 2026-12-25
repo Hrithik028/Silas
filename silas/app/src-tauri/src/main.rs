@@ -164,6 +164,7 @@ fn main() {
             }
             commands(invoke)
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Silas");
+        .build(tauri::generate_context!())
+        .expect("error while starting Silas")
+        .run(background::on_run_event);
 }

@@ -37,6 +37,8 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(10);
 const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const HISTORY_TIMEOUT: Duration = Duration::from_secs(6);
 const POLL_EVERY: Duration = Duration::from_millis(30);
+#[cfg(target_os = "macos")]
+const FAILURE_POLL: Duration = Duration::from_millis(250);
 const TYPED_POLL: Duration = Duration::from_millis(700);
 const SIGN_UP_PASSWORD_LENGTH: usize = 20;
 
@@ -64,6 +66,8 @@ pub struct BrowserState {
     /// `captcha` or `sign_in` when the page needs the person.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attention: Option<String>,
+    /// The page at `url` could not be opened.
+    pub failed: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -74,10 +78,14 @@ struct Page {
     attention: Option<String>,
     /// Finished loads so far; navigation waits for it to move.
     loads: u64,
+    failed: bool,
+    /// Counts the addresses opened, so a check on an earlier one stops when another is opened.
+    opened: u64,
 }
 
 /// The one browser profile every bot's pane uses, so a site signed in once is signed in for all
 /// bots. The first time, the most recently used per-bot profile becomes it, keeping its sign-ins.
+#[cfg(any(not(target_os = "macos"), test))]
 fn shared_profile(data_dir: &Path) -> PathBuf {
     let root = data_dir.join("browser");
     let shared = root.join(SHARED_PROFILE);
@@ -91,6 +99,7 @@ fn shared_profile(data_dir: &Path) -> PathBuf {
     shared
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 fn latest_profile(root: &Path) -> Option<PathBuf> {
     std::fs::read_dir(root)
         .ok()?
@@ -148,6 +157,7 @@ pub struct EmbeddedDriver {
     bot_id: String,
     data_dir: PathBuf,
     store: Arc<Store>,
+    #[cfg(not(target_os = "macos"))]
     profile_dir: PathBuf,
     pub control: Arc<Control>,
     page: watch::Sender<Page>,
@@ -165,6 +175,7 @@ impl EmbeddedDriver {
             bot_id: bot_id.to_owned(),
             data_dir: data_dir.to_owned(),
             store,
+            #[cfg(not(target_os = "macos"))]
             profile_dir: shared_profile(data_dir),
             control: Arc::new(Control::new()),
             page: watch::Sender::new(Page { url: BLANK.into(), ..Page::default() }),
@@ -196,6 +207,7 @@ impl EmbeddedDriver {
             user_has_control: control.user_has_control,
             bot_busy: control.bot_busy,
             attention: page.attention,
+            failed: page.failed,
         }
     }
 
@@ -216,7 +228,10 @@ impl EmbeddedDriver {
     /// Moves the webview over the pane's rectangle, or hides it. Creates the webview the first time
     /// the pane is shown.
     pub async fn place(&self, bounds: PaneBounds) -> Result<()> {
-        let placement = bounds.placement(self.room());
+        let room = self.room();
+        #[cfg(target_os = "macos")]
+        let bounds = bounds.below_title_bar(room);
+        let placement = bounds.placement(room);
         *lock(&self.placement) = placement;
         let slot = self.webview.lock().await;
         match (slot.as_ref(), placement) {
@@ -304,7 +319,7 @@ impl EmbeddedDriver {
         #[cfg(not(target_os = "macos"))]
         let builder = builder.data_directory(self.profile_dir.clone());
         #[cfg(target_os = "macos")]
-        let builder = builder.data_store_identifier(store_identifier(SHARED_PROFILE));
+        let builder = builder.profile_identifier(store_identifier(SHARED_PROFILE));
         Ok(builder)
     }
 
@@ -320,6 +335,7 @@ impl EmbeddedDriver {
             }
             page.url = url.to_owned();
             page.loading = !finished;
+            page.failed = false;
             if finished {
                 page.loads += 1;
             }
@@ -435,26 +451,79 @@ impl EmbeddedDriver {
         let webview = self.webview().await?;
         self.page.send_modify(|page| {
             page.loading = true;
+            page.failed = false;
+            page.opened += 1;
             page.url = url.to_string();
         });
         self.emit_state();
         webview.navigate(url)?;
+        #[cfg(target_os = "macos")]
+        self.watch_for_failure(webview);
+        Ok(())
+    }
+
+    /// wry 0.58 reports no failed navigation from WKWebView, which stops loading and keeps showing the page before it.
+    #[cfg(target_os = "macos")]
+    fn watch_for_failure(&self, webview: Webview) {
+        let Some(driver) = self.me.upgrade() else { return };
+        let (loads, opened) = (driver.loads(), driver.page.borrow().opened);
+        tauri::async_runtime::spawn(async move {
+            let mut idle = 0;
+            while idle < 2 {
+                sleep(FAILURE_POLL).await;
+                let page = driver.page.borrow().clone();
+                if !page.loading || page.loads != loads || page.opened != opened {
+                    return;
+                }
+                match eval::is_loading(&webview).await {
+                    Ok(true) => idle = 0,
+                    Ok(false) => idle += 1,
+                    Err(_) => return,
+                }
+            }
+            driver.page.send_modify(|page| {
+                if page.loads == loads && page.opened == opened {
+                    page.loading = false;
+                    page.failed = true;
+                    page.title.clear();
+                    page.attention = None;
+                }
+            });
+            driver.emit_state();
+        });
+    }
+
+    /// Leaves a page that failed to open for the one still in the webview.
+    async fn leave_failed(&self) -> Result<()> {
+        let url = self.webview().await?.url()?.to_string();
+        self.page.send_modify(|page| {
+            page.failed = false;
+            page.url = url;
+        });
+        self.emit_state();
         Ok(())
     }
 
     pub async fn history(&self, step: i32) -> Result<()> {
+        if self.page.borrow().failed {
+            return if step < 0 { self.leave_failed().await } else { Ok(()) };
+        }
         self.webview().await?.eval(format!("history.go({step})"))?;
         Ok(())
     }
 
     pub async fn reload_page(&self) -> Result<()> {
+        let failed = Some(self.page.borrow().clone()).filter(|page| page.failed);
+        if let Some(page) = failed {
+            return self.open(Url::parse(&page.url)?).await;
+        }
         self.webview().await?.reload()?;
         Ok(())
     }
 
     async fn wait_for_load(&self, after: u64, limit: Duration) {
         let mut page = self.page.subscribe();
-        let _ = timeout(limit, page.wait_for(|page| page.loads > after)).await;
+        let _ = timeout(limit, page.wait_for(|page| page.loads > after || page.failed)).await;
     }
 
     fn loads(&self) -> u64 {
@@ -505,8 +574,9 @@ impl PageDriver for EmbeddedDriver {
     async fn navigate(&self, url: &str) -> Result<()> {
         let url = Url::parse(url.trim()).context("That address is not valid.")?;
         let before = self.loads();
-        self.open(url).await?;
+        self.open(url.clone()).await?;
         self.wait_for_load(before, LOAD_TIMEOUT).await;
+        ensure!(!self.page.borrow().failed, "The page at {url} could not be opened. Check the address, or try another one.");
         Ok(())
     }
 

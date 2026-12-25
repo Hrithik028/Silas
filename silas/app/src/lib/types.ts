@@ -520,6 +520,8 @@ export interface PaneState {
   userHasControl: boolean;
   botBusy: boolean;
   attention?: BrowserAttention;
+  /** The page at `url` could not be opened. */
+  failed?: boolean;
 }
 
 /** The Browser pane's rectangle in CSS pixels, so the bot's native webview sits exactly over it. */
@@ -528,6 +530,8 @@ export interface PaneBounds {
   y: number;
   width: number;
   height: number;
+  /** The window's `innerHeight`. */
+  pageHeight: number;
   visible: boolean;
 }
 

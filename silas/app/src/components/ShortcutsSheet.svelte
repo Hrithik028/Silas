@@ -1,11 +1,9 @@
 <script lang="ts">
+  import { holdsShortcutKey, shortcutKey as mod } from "../lib/platform";
   import { app } from "../lib/state.svelte";
   import Modal from "./Modal.svelte";
 
   let open = $state(false);
-
-  const mac = /Mac|iPhone|iPad/.test(navigator.platform);
-  const mod = mac ? "⌘" : "Ctrl";
 
   const groups: { title: string; items: { keys: string[]; label: string }[] }[] = [
     {
@@ -29,7 +27,7 @@
   ];
 
   function onKey(event: KeyboardEvent) {
-    if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+    if (!holdsShortcutKey(event) || event.altKey) return;
     const key = event.key.toLowerCase();
     if (key === "/" || key === "?") {
       event.preventDefault();

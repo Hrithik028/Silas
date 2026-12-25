@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap},
+    ffi::OsStr,
     process::Stdio,
     sync::{Arc, Mutex, RwLock},
     time::Duration,
@@ -19,6 +20,7 @@ use rmcp::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use silas_ai::tools::{Risk, ToolCall, ToolSpec};
+use silas_core::programs;
 use tokio::io::AsyncReadExt;
 
 use crate::{
@@ -112,6 +114,17 @@ pub fn is_secret_env(name: &str) -> bool {
     const PARTS: [&str; 9] = ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "AUTH", "COOKIE", "SESSION"];
     const NAMES: [&str; 4] = ["MONGODB_URI", "DATABASE_URL", "OPENAI_ORG_ID", "OPENAI_PROJECT_ID"];
     PARTS.iter().any(|p| name.contains(p)) || NAMES.contains(&name.as_str())
+}
+
+fn program(command: &str, search_path: Option<&OsStr>) -> tokio::process::Command {
+    let found = rmcp::transport::which_command(command).ok();
+    #[cfg(unix)]
+    let found = found.or_else(|| programs::find(command, search_path?).map(tokio::process::Command::new));
+    let mut cmd = found.unwrap_or_else(|| tokio::process::Command::new(command));
+    if let Some(path) = search_path {
+        cmd.env("PATH", path);
+    }
+    cmd
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -218,7 +231,7 @@ impl McpConnector {
     }
 
     fn command(&self, command: &str, args: &[String], env_keys: &[String], env: &BTreeMap<String, String>) -> Result<CommandWrap> {
-        let mut cmd = rmcp::transport::which_command(command).unwrap_or_else(|_| tokio::process::Command::new(command));
+        let mut cmd = program(command, programs::search_path().as_deref());
         cmd.args(args);
         for (name, _) in std::env::vars_os() {
             if name.to_str().is_none_or(is_secret_env) {
@@ -502,6 +515,22 @@ mod tests {
         for name in ["PATH", "HOME", "APPDATA", "SystemRoot", "LANG", "HTTPS_PROXY", "TEMP"] {
             assert!(!is_secret_env(name), "{name}");
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn servers_outside_the_inherited_path_start_with_their_interpreter() {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = tempfile::tempdir().unwrap();
+        for (name, text) in [("silas-test-npx", "#!/usr/bin/env silas-test-node\n"), ("silas-test-node", "#!/bin/sh\necho started\n")] {
+            let file = bin.path().join(name);
+            std::fs::write(&file, text).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = std::env::join_paths(["/usr/bin".as_ref(), "/bin".as_ref(), bin.path()]).unwrap();
+        let output = program("silas-test-npx", Some(&path)).output().await.unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "started\n");
+        assert!(program("silas-test-npx", None).output().await.is_err());
     }
 
     #[test]
