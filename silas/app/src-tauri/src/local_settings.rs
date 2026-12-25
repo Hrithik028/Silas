@@ -3,6 +3,16 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+/// `AllowedApp` in `src/lib/types.ts`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AllowedApp {
+    pub bot_id: String,
+    pub name: String,
+    /// The program's full path, which is what the person allowed.
+    pub exe: String,
+}
+
 /// Settings of this device's app that the workspace model does not carry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -17,6 +27,12 @@ pub struct LocalSettings {
     pub bot_files: bool,
     /// The folder bots' file tools work in; empty means the person's Documents folder.
     pub files_folder: String,
+    /// Bots, by id, that may run commands in this computer's sandbox.
+    pub command_bots: Vec<String>,
+    /// Bots, by id, that may use apps on this computer.
+    pub app_bots: Vec<String>,
+    /// The apps the person allowed, each for one bot.
+    pub allowed_apps: Vec<AllowedApp>,
 }
 
 impl Default for LocalSettings {
@@ -27,6 +43,9 @@ impl Default for LocalSettings {
             save_typed_passwords: true,
             bot_files: true,
             files_folder: String::new(),
+            command_bots: Vec::new(),
+            app_bots: Vec::new(),
+            allowed_apps: Vec::new(),
         }
     }
 }
@@ -61,11 +80,16 @@ mod tests {
             save_typed_passwords: false,
             bot_files: false,
             files_folder: "D:/Resumes".into(),
+            command_bots: vec!["tally".into()],
+            app_bots: vec!["tally".into()],
+            allowed_apps: vec![AllowedApp { bot_id: "tally".into(), name: "Excel".into(), exe: "C:/Office/excel.exe".into() }],
         };
         changed.save(dir.path()).unwrap();
         assert_eq!(LocalSettings::load(dir.path()), changed);
         std::fs::write(file(dir.path()), r#"{"externalBrowser":true}"#).unwrap();
         assert!(LocalSettings::load(dir.path()).save_typed_passwords);
+        assert!(LocalSettings::load(dir.path()).command_bots.is_empty(), "running commands is off until the person turns it on");
+        assert!(LocalSettings::load(dir.path()).app_bots.is_empty(), "using apps is off until the person turns it on");
         std::fs::write(file(dir.path()), r#"{"siteBrowser":"system"}"#).unwrap();
         assert_eq!(LocalSettings::load(dir.path()), LocalSettings::default());
         assert!(LocalSettings::load(dir.path()).bot_files);

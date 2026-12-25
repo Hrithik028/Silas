@@ -53,7 +53,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config libssl-dev libdbus-1-dev libxdo-dev \
-            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            bubblewrap
+          # Ubuntu's runners keep ordinary users from making the namespaces the sandbox tests need.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          echo "SILAS_SANDBOX_TESTS=required" >> "$GITHUB_ENV"
 
       - uses: dtolnay/rust-toolchain@stable
         with:

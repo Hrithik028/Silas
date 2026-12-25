@@ -11,6 +11,8 @@ silas/
                            subscriptions (Codex CLI, Claude Code), streaming, API keys, app actions
   crates/silas-browser     bot browser over the Chrome DevTools protocol (job application flow)
   crates/silas-connectors  vault, Gmail (OAuth + IMAP app password), job boards, tracker (CSV / Sheets)
+  crates/silas-sandbox     bots' commands: a WSL 2 distribution on Windows, Bubblewrap on Linux
+  crates/silas-desktop     bots' use of the person's Windows apps: policy, control, UI Automation
   app/                     Svelte front end (Vite) + app/src-tauri (Tauri shell, commands, events)
 ```
 
@@ -320,3 +322,16 @@ New code goes in new files you own.
   done. Skippable, resumable.
 - Motion and polish pass: message entrance, typing, panel transitions, skeleton loading, empty states, keyboard
   shortcuts sheet (Ctrl+/), focus rings, reduced motion respected everywhere, light theme toggle.
+
+# Apps on the person's computer (Windows)
+
+- `silas-desktop` is portable behind the `Desktop` trait (its tests use a fake); `windows/` is the only backend. Elsewhere
+  `this_computer()` is `None` and neither the tools nor the switch appear.
+- `policy::refusal` is the one list of programs no bot may use. `control::Control` lets one turn at a time hold the
+  desktop; Esc or the person's own mouse or keyboard ends that and blocks every bot until the person's next message.
+- `session::AppSession` is one bot turn: it names windows and elements, asks before an app's first use and checks the
+  grant before each step. `windows/` checks program, front window and element again right before each piece of input.
+- `app/apps` keeps the switch and the allowed programs (full path, for each bot) in this device's `LocalSettings`,
+  and shows the banner window. Phones can see them but not change them, nor approve an app.
+- `ToolOutput` carries pictures to the model. Only the last two stay in the running conversation and none is saved.
+  OpenAI, Anthropic and MCP take them inside the tool result; the other providers get a user message after it.

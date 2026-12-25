@@ -5,13 +5,20 @@ use silas_core::model::{Attachment, Message};
 const MAX_IMAGE_BYTES: u64 = 5 * 1024 * 1024;
 const MAX_IMAGES: usize = 4;
 
-pub(crate) struct Image {
-    pub(crate) mime: String,
-    pub(crate) base64: String,
-    pub(crate) path: String,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Image {
+    pub mime: String,
+    pub base64: String,
+    /// The image's file; empty for a picture that a tool took.
+    pub path: String,
 }
 
 impl Image {
+    /// A PNG picture from a tool.
+    pub fn png(bytes: &[u8]) -> Self {
+        Self { mime: "image/png".into(), base64: STANDARD.encode(bytes), path: String::new() }
+    }
+
     pub(crate) fn data_url(&self) -> String {
         format!("data:{};base64,{}", self.mime, self.base64)
     }

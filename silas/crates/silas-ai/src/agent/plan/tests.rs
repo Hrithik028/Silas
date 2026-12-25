@@ -256,8 +256,10 @@ async fn an_mcp_client_lists_and_calls_the_tools_until_the_reply_ends() {
     let calling = tokio::spawn(request(url.clone(), secret.clone(), "tools/call", json!({"name": "lookup", "arguments": {"q": "x"}})));
     let asked = server.calls.recv().await.unwrap();
     assert_eq!((asked.name.as_str(), &asked.arguments), ("lookup", &json!({"q": "x"})));
-    asked.answer.send(Answer { output: "found".into(), ok: true }).unwrap();
-    assert_eq!(calling.await.unwrap().unwrap()["content"][0]["text"], "found");
+    asked.answer.send(Answer { output: "found".into(), ok: true, images: vec![Image::png(&[1, 2, 3])] }).unwrap();
+    let answered = calling.await.unwrap().unwrap();
+    assert_eq!(answered["content"][0]["text"], "found");
+    assert_eq!(answered["content"][1], json!({"type": "image", "data": "AQID", "mimeType": "image/png"}));
     drop(server);
     assert!(request(url, secret, "tools/list", json!({})).await.is_none());
 }

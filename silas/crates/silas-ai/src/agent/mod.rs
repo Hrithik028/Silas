@@ -13,10 +13,11 @@ use silas_core::model::{Autonomy, BotConnection, Message, Provider};
 
 use crate::{
     engine::{self, ReplyRequest},
+    images::Image,
     ollama,
     provider::{self, connector_request, ConnectedTask, BROWSER_NOTE, DEVICE_NOTE},
     subscription,
-    tools::{needs_approval, Approver, Risk, ToolCall, ToolHost, ToolSpec},
+    tools::{needs_approval, Approver, Risk, ToolCall, ToolHost, ToolOutput, ToolSpec},
 };
 use wire::{Conversation, ModelCall, ToolResult};
 
@@ -26,6 +27,8 @@ pub const DECLINED_OUTPUT: &str = "The user declined this step.";
 pub const INTERRUPTED_OUTPUT: &str = "Not run: the user sent a new message first. Read it, then decide what to do next.";
 const MAX_CALLS_PER_STEP: usize = 16;
 const PREVIEW_BYTES: usize = 300;
+/// Tool results whose pictures the model still sees; older ones are dropped.
+const KEPT_PICTURES: usize = 2;
 const CLIPPED_NOTE: &str = "\n[Output clipped at 16 KiB.]";
 const CONNECTOR_TOOL: &str = "use_connector";
 const BROWSER_OPEN: &str = "browser_open";
@@ -238,6 +241,7 @@ impl<'a> Calls<'a> {
     /// Runs the call at `position` in the model's step, or says why it did not run.
     async fn run<F: FnMut(AgentEvent) + Send>(&mut self, call: &ModelCall, position: usize, transcript: &mut Transcript<'_, F>) -> ToolResult {
         let key = call_key(call);
+        let mut images = Vec::new();
         let ran = if self.inbox.has_message() {
             interrupted(call, transcript)
         } else if position >= MAX_CALLS_PER_STEP {
@@ -245,17 +249,18 @@ impl<'a> Calls<'a> {
         } else if let Some(earlier) = self.failed.get(&key) {
             repeated(call, earlier, transcript)
         } else {
-            let ran = run_call(call, &self.policy, self.host, self.approver, self.inbox, transcript, &mut self.connected_task).await;
-            if ran.0.status == StepStatus::Failed {
-                self.failed.insert(key, ran.0.output.clone());
+            let ran = run_call(call, &self.policy, self.host, self.approver, self.inbox, transcript, &mut self.connected_task, &mut images).await;
+            let step = &ran.0;
+            if step.status == StepStatus::Failed && !self.host.may_retry(&ToolCall { id: step.id.clone(), name: step.name.clone(), arguments: step.arguments.clone() }) {
+                self.failed.insert(key, step.output.clone());
             }
             ran
         };
-        self.record(ran)
+        ToolResult { images, ..self.record(ran) }
     }
 
     fn record(&mut self, (step, ok): (ToolStep, bool)) -> ToolResult {
-        let result = ToolResult { id: step.id.clone(), name: step.name.clone(), output: step.output.clone(), ok };
+        let result = ToolResult { id: step.id.clone(), name: step.name.clone(), output: step.output.clone(), ok, images: Vec::new() };
         self.steps.push(step);
         result
     }
@@ -304,6 +309,7 @@ async fn drive<F: FnMut(AgentEvent) + Send>(
     let mut step = 0;
     loop {
         step += 1;
+        conversation.drop_old_pictures(KEPT_PICTURES);
         conversation.shorten_old_results();
         let separate = !transcript.text.is_empty();
         let mut begun = false;
@@ -407,6 +413,7 @@ fn arguments_of(call: &ModelCall) -> Value {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_call<F: FnMut(AgentEvent) + Send>(
     model_call: &ModelCall,
     policy: &Policy,
@@ -415,6 +422,7 @@ async fn run_call<F: FnMut(AgentEvent) + Send>(
     inbox: &dyn Inbox,
     transcript: &mut Transcript<'_, F>,
     connected_task: &mut Option<ConnectedTask>,
+    images: &mut Vec<Image>,
 ) -> (ToolStep, bool) {
     let call = ToolCall { id: model_call.id.clone(), name: model_call.name.clone(), arguments: arguments_of(model_call) };
     let Some(spec) = policy.specs.iter().find(|spec| spec.name == call.name) else {
@@ -432,13 +440,18 @@ async fn run_call<F: FnMut(AgentEvent) + Send>(
         let (status, output) = request_connection(&call.arguments, policy.browser, connected_task);
         return finished(transcript, call, status, output);
     }
-    if needs_approval(policy.autonomy, spec.risk) && !approver.approve(&call, spec).await {
+    let always_asks = host.always_asks(&call);
+    let spec = ToolSpec { risk: if always_asks { Risk::Risky } else { spec.risk }, ..spec.clone() };
+    if (always_asks || needs_approval(policy.autonomy, spec.risk)) && !approver.approve(&call, &spec).await {
         let output = if inbox.has_message() { INTERRUPTED_OUTPUT } else { DECLINED_OUTPUT };
         return finished(transcript, call, StepStatus::Declined, output.into());
     }
     started(transcript, &call);
-    match host.call(&call).await {
-        Ok(output) => finished(transcript, call, StepStatus::Done, output),
+    match host.output(&call).await {
+        Ok(ToolOutput { text, images: pictures }) => {
+            *images = pictures;
+            finished(transcript, call, StepStatus::Done, text)
+        }
         Err(error) => finished(transcript, call, StepStatus::Failed, format!("The tool failed: {error:#}")),
     }
 }

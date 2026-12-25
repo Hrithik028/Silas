@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use silas_core::model::Autonomy;
 
+use crate::images::Image;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Risk {
@@ -32,11 +34,36 @@ pub struct ToolCall {
     pub arguments: Value,
 }
 
+/// What a tool gives the model. Pictures are shown to the model for a few steps and kept nowhere else.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ToolOutput {
+    pub text: String,
+    pub images: Vec<Image>,
+}
+
+impl From<String> for ToolOutput {
+    fn from(text: String) -> Self {
+        Self { text, images: Vec::new() }
+    }
+}
+
 /// Runs the tools of one turn. An `Err` is reported to the model as a failed step.
 #[async_trait]
 pub trait ToolHost: Send + Sync {
     fn specs(&self) -> Vec<ToolSpec>;
     async fn call(&self, call: &ToolCall) -> Result<String>;
+    /// What the agent runs. A host with tools that return pictures implements this one too.
+    async fn output(&self, call: &ToolCall) -> Result<ToolOutput> {
+        self.call(call).await.map(ToolOutput::from)
+    }
+    /// Whether the same call may work after it failed, because what it acts on changes by itself.
+    fn may_retry(&self, _call: &ToolCall) -> bool {
+        false
+    }
+    /// Whether this call waits for the person's approval even when the bot may act alone.
+    fn always_asks(&self, _call: &ToolCall) -> bool {
+        false
+    }
 }
 
 /// Asks the user whether a call may run. Waits as long as the user takes.

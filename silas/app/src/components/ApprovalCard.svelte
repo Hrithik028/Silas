@@ -29,7 +29,11 @@
 
   const copy = $derived(toolCopy(tool, args));
   const heading = $derived(title ?? copy.ask);
-  const fields = $derived(argumentFields(args).filter((field) => !heading.includes(field.value)));
+  const fields = $derived(
+    copy.command === undefined
+      ? argumentFields(args).filter((field) => !heading.includes(field.value))
+      : argumentFields({ timeout_seconds: args.timeout_seconds && `${args.timeout_seconds} seconds`, background: args.background ? "Yes" : "" }),
+  );
   const purpose = $derived(risk === "risky" ? " to change something" : risk ? " to read something" : "");
 
   async function decide(approve: boolean) {
@@ -50,6 +54,9 @@
       <h3 title={tool}>{heading}</h3>
     </div>
   </header>
+  {#if copy.command !== undefined}
+    <pre class="command selectable" aria-label="Command">{copy.command}</pre>
+  {/if}
   {#if fields.length}
     <dl>
       {#each fields as field (field.label)}
@@ -156,6 +163,19 @@
     border-radius: 9px;
     background: var(--bg);
     border: 1px solid var(--border);
+  }
+
+  .command {
+    margin: 12px 0 0;
+    padding: 10px 12px;
+    border-radius: 9px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    font-family: var(--mono);
+    font-size: 12.5px;
+    line-height: 1.55;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
 
   .note {

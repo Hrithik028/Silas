@@ -8,6 +8,7 @@
   import MoveIn from "./MoveIn.svelte";
   import Appearance from "./Appearance.svelte";
   import Phones from "./Phones.svelte";
+  import Sandbox from "./Sandbox.svelte";
   import Updates from "./Updates.svelte";
   import { updates } from "../../lib/updates.svelte";
   import { remote } from "../../lib/remote";
@@ -17,6 +18,7 @@
     { id: "bots", label: "Bot profiles", icon: "bot" },
     { id: "vault", label: "Vault", icon: "lock" },
     { id: "connectors", label: "Connectors", icon: "plug" },
+    { id: "sandbox", label: "Sandbox", icon: "terminal" },
     { id: "move", label: "Move in", icon: "import" },
     ...(remote.active ? [] : [{ id: "phones" as const, label: "Phones", icon: "phone" as const }]),
     { id: "appearance", label: "You", icon: "sliders" },
@@ -50,6 +52,8 @@
         <Vault />
       {:else if app.settingsTab === "connectors"}
         <Connectors />
+      {:else if app.settingsTab === "sandbox"}
+        <Sandbox />
       {:else if app.settingsTab === "move"}
         <MoveIn />
       {:else if app.settingsTab === "phones" && !remote.active}

@@ -54,6 +54,8 @@ pub struct AppState {
     pub rooms: Arc<crate::rooms::Rooms>,
     pub routines: crate::routines::Routines,
     pub tool_lessons: crate::tool_lessons::ToolLessons,
+    pub sandbox: Arc<silas_sandbox::Sandbox>,
+    pub apps: crate::apps::Apps,
 }
 
 impl AppState {
@@ -82,6 +84,8 @@ impl AppState {
             rooms: Arc::new(crate::rooms::Rooms::load(&data_dir)),
             routines: crate::routines::Routines::default(),
             tool_lessons: crate::tool_lessons::ToolLessons::default(),
+            sandbox: Arc::new(silas_sandbox::Sandbox::for_this_computer(data_dir.join("sandbox"))),
+            apps: crate::apps::Apps::default(),
             data_dir,
         })
     }

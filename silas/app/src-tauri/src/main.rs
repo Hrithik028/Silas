@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod approval;
+mod apps;
 mod attachments;
 mod browser;
 mod commands;
@@ -16,8 +17,11 @@ mod tool_lessons;
 mod vault_gate;
 mod rooms;
 mod routines;
+mod sandbox;
 mod running;
 mod updates;
+
+use tauri::Manager;
 
 use commands::{browser as pane, chats, connectors, knowledge, providers, replies, vault, workspace};
 
@@ -120,6 +124,13 @@ fn main() {
         commands::updates::update_check,
         commands::updates::update_dismiss,
         commands::updates::update_install,
+        sandbox::sandbox_status,
+        sandbox::sandbox_set_up,
+        sandbox::sandbox_remove,
+        sandbox::sandbox_bot_set,
+        apps::apps_status,
+        apps::apps_bot_set,
+        apps::apps_forget,
         remote::remote_status,
         remote::remote_set_enabled,
         remote::remote_new_code,
@@ -137,11 +148,19 @@ fn main() {
             remote::setup(app.handle());
             Ok(())
         })
-        .on_window_event(|_window, _event| {
-            #[cfg(target_os = "macos")]
-            if let (MAIN_WEBVIEW, tauri::WindowEvent::CloseRequested { api, .. }) = (_window.label(), _event) {
-                api.prevent_close();
-                let _ = tauri::Manager::app_handle(_window).hide();
+        .on_window_event(|window, event| {
+            if window.label() != MAIN_WEBVIEW {
+                return;
+            }
+            match event {
+                #[cfg(target_os = "macos")]
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    let _ = window.app_handle().hide();
+                }
+                // The banner of a bot that uses an app is a window too, and must not keep Silas alive.
+                tauri::WindowEvent::Destroyed => window.app_handle().exit(0),
+                _ => {}
             }
         })
         .invoke_handler(move |invoke| {

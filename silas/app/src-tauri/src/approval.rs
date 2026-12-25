@@ -8,10 +8,12 @@ use serde_json::Value;
 use silas_ai::{Approver, Risk, ToolCall, ToolSpec};
 use tokio::sync::oneshot;
 
+use crate::apps::AppTools;
 use crate::state::{lock, new_id};
 
 struct Waiting {
     chat_id: String,
+    pc_only: bool,
     answer: oneshot::Sender<bool>,
 }
 
@@ -20,16 +22,21 @@ struct Waiting {
 pub struct Approvals(Mutex<HashMap<String, Waiting>>);
 
 impl Approvals {
-    fn ask(&self, chat_id: &str) -> (String, oneshot::Receiver<bool>) {
+    fn ask(&self, chat_id: &str, pc_only: bool) -> (String, oneshot::Receiver<bool>) {
         let (answer, receiver) = oneshot::channel();
         let request_id = new_id();
-        lock(&self.0).insert(request_id.clone(), Waiting { chat_id: chat_id.to_owned(), answer });
+        lock(&self.0).insert(request_id.clone(), Waiting { chat_id: chat_id.to_owned(), pc_only, answer });
         (request_id, receiver)
     }
 
     pub fn resolve(&self, request_id: &str, approve: bool) -> Result<()> {
         let waiting = lock(&self.0).remove(request_id).context("This step was already answered or the reply stopped.")?;
         waiting.answer.send(approve).ok().context("This reply stopped before the step could run.")
+    }
+
+    /// Whether this request can be approved only at the computer.
+    pub fn pc_only(&self, request_id: &str) -> bool {
+        lock(&self.0).get(request_id).is_some_and(|waiting| waiting.pc_only)
     }
 
     /// Declines everything the chat's turn is still waiting on.
@@ -48,19 +55,35 @@ pub struct ApprovalRequest {
     pub tool: String,
     pub arguments: Value,
     pub risk: Risk,
+    /// The app on this computer that the step uses.
+    pub about: Option<AboutApp>,
+}
+
+/// Security invariant: read from the window by Silas, never taken from the bot's arguments.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AboutApp {
+    pub app: String,
+    pub exe: String,
+    /// Approving lets the bot use this app from now on, which only the computer itself may do.
+    pub allow: bool,
+    /// The button, field or other element the step uses.
+    pub element: Option<String>,
 }
 
 pub struct AppApprover {
     pub approvals: Arc<Approvals>,
     pub chat_id: String,
     pub bot_id: String,
+    pub apps: Option<Arc<AppTools>>,
     pub notify: Box<dyn Fn(ApprovalRequest) + Send + Sync>,
 }
 
 #[async_trait]
 impl Approver for AppApprover {
     async fn approve(&self, call: &ToolCall, spec: &ToolSpec) -> bool {
-        let (request_id, answer) = self.approvals.ask(&self.chat_id);
+        let about = self.apps.as_ref().and_then(|apps| apps.about(call));
+        let (request_id, answer) = self.approvals.ask(&self.chat_id, about.as_ref().is_some_and(|about| about.allow));
         (self.notify)(ApprovalRequest {
             request_id,
             call_id: call.id.clone(),
@@ -69,6 +92,7 @@ impl Approver for AppApprover {
             tool: call.name.clone(),
             arguments: call.arguments.clone(),
             risk: spec.risk,
+            about,
         });
         answer.await.unwrap_or(false)
     }
@@ -85,6 +109,7 @@ mod tests {
             approvals: approvals.clone(),
             chat_id: chat_id.into(),
             bot_id: "bot".into(),
+            apps: None,
             notify: Box::new(move |request| {
                 let _ = sender.send(request);
             }),
@@ -130,5 +155,13 @@ mod tests {
         assert!(!first.await.unwrap());
         approvals.resolve(&kept.request_id, true).unwrap();
         assert!(second.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn only_an_app_permission_must_be_approved_at_the_computer() {
+        let approvals = Approvals::default();
+        let (permission, _answer) = approvals.ask("chat", true);
+        let (step, _other) = approvals.ask("chat", false);
+        assert!(approvals.pc_only(&permission) && !approvals.pc_only(&step) && !approvals.pc_only("gone"));
     }
 }

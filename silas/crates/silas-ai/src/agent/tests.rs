@@ -191,6 +191,10 @@ impl ToolHost for Host {
         specs
     }
 
+    fn always_asks(&self, call: &ToolCall) -> bool {
+        call.arguments["q"] == "online"
+    }
+
     async fn call(&self, call: &ToolCall) -> Result<String> {
         self.calls.lock().unwrap().push(call.clone());
         if call.arguments["q"] == "fail" {
@@ -387,6 +391,22 @@ async fn run_alone_never_asks_and_ask_every_time_asks_for_safe_calls_too() {
             assert_eq!(outcome.steps.len(), 2);
             assert_eq!(outcome.text, "Done.");
         }
+    }
+}
+
+#[tokio::test]
+async fn a_call_that_always_asks_waits_for_approval_even_when_the_bot_runs_alone() {
+    for proto in ALL {
+        let host = Host::new();
+        let approver = Answer::new(false);
+        let turns = vec![
+            model_turn(proto, "", &[call("c1", "lookup", r#"{"q":"offline"}"#), call("c2", "lookup", r#"{"q":"online"}"#)]),
+            model_turn(proto, "Done.", &[]),
+        ];
+        let ran = run_with(proto, turns, Autonomy::RunAlone, 12, &host, &approver).await;
+        ran.outcome.unwrap_or_else(|error| panic!("{proto:?}: {error}"));
+        assert_eq!(approver.asked(), ["lookup"], "{proto:?}");
+        assert_eq!(host.called(), [r#"lookup{"q":"offline"}"#], "{proto:?}");
     }
 }
 
@@ -724,4 +744,120 @@ async fn a_long_job_finishes_and_its_older_results_are_shortened_to_fit() {
         assert!(last.contains("Shortened: an older result"), "{proto:?}");
         assert!(last.matches(&host.output).count() >= 6, "{proto:?}: recent results stay whole");
     }
+}
+
+/// Every call returns the text "taken" and a picture that differs from call to call.
+struct Camera(Mutex<u8>);
+
+#[async_trait]
+impl ToolHost for Camera {
+    fn specs(&self) -> Vec<ToolSpec> {
+        vec![ToolSpec { name: "lookup".into(), description: "Takes a picture".into(), parameters: json!({"type": "object"}), risk: Risk::Safe }]
+    }
+
+    async fn call(&self, call: &ToolCall) -> Result<String> {
+        self.output(call).await.map(|output| output.text)
+    }
+
+    async fn output(&self, _: &ToolCall) -> Result<ToolOutput> {
+        let mut taken = self.0.lock().unwrap();
+        *taken += 1;
+        Ok(ToolOutput { text: "taken".into(), images: vec![Image::png(&[*taken, 0, 0])] })
+    }
+}
+
+fn picture(number: u8) -> String {
+    Image::png(&[number, 0, 0]).base64
+}
+
+/// Three steps that each take a picture, then the answer.
+fn pictured_turns(proto: Proto) -> Vec<(u16, String, Vec<u8>)> {
+    let mut turns: Vec<_> = (1..4).map(|step| model_turn(proto, "", &[call(&format!("c{step}"), "lookup", &format!(r#"{{"q":"{step}"}}"#))])).collect();
+    turns.push(model_turn(proto, "Seen.", &[]));
+    turns
+}
+
+async fn take_pictures(proto: Proto, turns: Vec<(u16, String, Vec<u8>)>) -> Outcome {
+    run_with_inbox(proto, turns, Autonomy::RunAlone, 12, &Camera(Mutex::new(0)), &Answer::new(true), &NoInbox).await
+}
+
+#[tokio::test]
+async fn pictures_reach_the_model_on_every_protocol_and_only_the_newest_stay() {
+    for proto in ALL {
+        let mut turns = pictured_turns(proto);
+        if proto == Proto::Ollama {
+            turns.insert(1, (200, "application/json".into(), br#"{"capabilities":["completion","vision","tools"]}"#.to_vec()));
+        }
+        let ran = take_pictures(proto, turns).await;
+        let outcome = ran.outcome.unwrap_or_else(|error| panic!("{proto:?}: {error}"));
+        assert!(outcome.steps.iter().all(|step| step.output == "taken"), "{proto:?}: the saved steps hold no picture");
+        let last: Value = serde_json::from_str(ran.requests.last().unwrap()).unwrap();
+        let sent = last.to_string();
+        assert!(!sent.contains(&picture(1)) && sent.contains(&picture(2)) && sent.contains(&picture(3)), "{proto:?}: {sent}");
+        assert_eq!(sent.matches("An older picture was here").count(), 1, "{proto:?}");
+        assert_eq!(sent.matches(proto.result_marker()).count(), 3, "{proto:?}");
+        let url = format!("data:image/png;base64,{}", picture(3));
+        let newest = last["messages"].as_array().or(last["input"].as_array()).unwrap().last().unwrap().clone();
+        match proto {
+            Proto::OpenAi => assert_eq!(newest["output"], json!([{"type": "input_text", "text": "taken"}, {"type": "input_image", "image_url": url}])),
+            Proto::Xai => assert_eq!((&newest["role"], &newest["content"][0]["image_url"]), (&json!("user"), &json!(url))),
+            Proto::Anthropic => assert_eq!(
+                newest["content"][0]["content"],
+                json!([{"type": "text", "text": "taken"}, {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": picture(3)}}])
+            ),
+            Proto::Gemini | Proto::OpenRouter | Proto::Compatible => {
+                assert_eq!((&newest["role"], &newest["content"][0]["image_url"]["url"]), (&json!("user"), &json!(url)));
+            }
+            Proto::Ollama => assert_eq!((&newest["role"], &newest["images"]), (&json!("user"), &json!([picture(3)]))),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_model_that_cannot_read_pictures_continues_with_the_text() {
+    for proto in ALL {
+        let mut turns = pictured_turns(proto);
+        let refusal = if proto == Proto::Ollama {
+            (200, "application/json".into(), br#"{"capabilities":["completion","tools"]}"#.to_vec())
+        } else {
+            (404, "application/json".into(), br#"{"error":{"message":"No endpoints found that support image input"}}"#.to_vec())
+        };
+        turns.insert(1, refusal);
+        let ran = take_pictures(proto, turns).await;
+        assert_eq!(ran.outcome.unwrap_or_else(|error| panic!("{proto:?}: {error}")).text, "Seen.");
+        let last = ran.requests.last().unwrap();
+        assert!((1..4).all(|number| !last.contains(&picture(number))), "{proto:?}: {last}");
+        assert_eq!(last.matches("this model cannot read pictures").count(), 3, "{proto:?}");
+        assert_eq!(last.matches("taken").count(), 3, "{proto:?}: {last}");
+    }
+}
+
+/// Fails once, as a window that is busy does, and works after that.
+struct Busy(Mutex<usize>);
+
+#[async_trait]
+impl ToolHost for Busy {
+    fn specs(&self) -> Vec<ToolSpec> {
+        Camera(Mutex::new(0)).specs()
+    }
+
+    fn may_retry(&self, _: &ToolCall) -> bool {
+        true
+    }
+
+    async fn call(&self, _: &ToolCall) -> Result<String> {
+        let mut calls = self.0.lock().unwrap();
+        *calls += 1;
+        anyhow::ensure!(*calls > 1, "The window is busy.");
+        Ok("read".into())
+    }
+}
+
+#[tokio::test]
+async fn a_failed_call_runs_again_when_its_host_says_it_may_work_now() {
+    let same = |id| model_turn(Proto::OpenAi, "", &[call(id, "lookup", r#"{"q":"w1"}"#)]);
+    let turns = vec![same("c1"), same("c2"), model_turn(Proto::OpenAi, "Done.", &[])];
+    let ran = run_with_inbox(Proto::OpenAi, turns, Autonomy::RunAlone, 12, &Busy(Mutex::new(0)), &Answer::new(true), &NoInbox).await;
+    let statuses: Vec<_> = ran.outcome.unwrap().steps.iter().map(|step| step.status).collect();
+    assert_eq!(statuses, [StepStatus::Failed, StepStatus::Done]);
 }

@@ -97,6 +97,9 @@ pub async fn routine_approvals(shared: State<'_, Shared>) -> Res<Vec<ApprovalReq
 #[tauri::command]
 pub async fn routine_save_approve(shared: State<'_, Shared>, request_id: String, call_id: String, enable: bool) -> Res<()> {
     let state = shared.get()?;
+    if state.approvals.pc_only(&request_id) {
+        return Err("This is not a routine.".into());
+    }
     state.routines.choose_save(&call_id, enable);
     state.approvals.resolve(&request_id, true).map_err(text)
 }

@@ -4,7 +4,8 @@
   import { app } from "../lib/state.svelte";
   import AttachmentChip from "./AttachmentChip.svelte";
   import type { Chat, Message } from "../lib/types";
-  import { actionAsTool } from "../lib/tools";
+  import { remote } from "../lib/remote";
+  import { actionAsTool, appApproval } from "../lib/tools";
   import type { ToolRow } from "../lib/state.svelte";
   import type { ProposedAction } from "../lib/types";
   import ApprovalCard from "./ApprovalCard.svelte";
@@ -174,11 +175,16 @@
     {#if request.tool === "save_routine"}
       <RoutineApprovalCard {request} />
     {:else}
+    {@const botName = app.bot(request.botId)?.name ?? null}
+    {@const copy = request.about ? appApproval(request.tool, request.arguments, request.about, botName ?? "this bot") : null}
     <ApprovalCard
       tool={request.tool}
-      args={request.arguments}
-      risk={request.risk}
-      botName={app.bot(request.botId)?.name ?? null}
+      args={copy?.args ?? request.arguments}
+      risk={request.about?.allow ? null : request.risk}
+      {botName}
+      title={copy?.title}
+      note={copy?.note}
+      blocked={request.about?.allow && remote.active ? "Allow this on the computer that runs Silas." : null}
       onDecide={(approve) => app.resolveApproval(request, approve)}
     />
     {/if}

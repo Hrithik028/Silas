@@ -23,6 +23,7 @@ use crate::{
 };
 use server::{Answer, Asked, ToolServer};
 
+const PICTURE_MISSED: &str = "[The picture from this call was not kept. Take it again if you need it.]";
 /// How long a program may say nothing while no tool runs.
 const QUIET_LIMIT: Duration = Duration::from_secs(10 * 60);
 /// How long a program that ended a turn has to start on a message it was given meanwhile.
@@ -177,11 +178,13 @@ async fn drive<F: FnMut(AgentEvent) + Send>(
                         ended?;
                     }
                 }
-                let answer = answer.send(Answer { output: result.output, ok: result.ok });
+                let pictured = !result.images.is_empty();
+                let answer = answer.send(Answer { output: result.output, ok: result.ok, images: result.images });
                 // The model stopped waiting for this result, so it gets the result as a message.
                 let missed = answer.err().map(|answer| answer.output).or_else(|| {
                     signals.contains(&Signal::Done).then(|| calls.steps.last().map(|step| step.output.clone())).flatten()
                 });
+                let missed = missed.map(|output| if pictured { format!("{output}\n{PICTURE_MISSED}") } else { output });
                 if let Some(output) = missed {
                     signals.retain(|signal| *signal != Signal::Done);
                     session.say(&format!("The {} call you made has finished:\n\n{output}", result.name), &[]);

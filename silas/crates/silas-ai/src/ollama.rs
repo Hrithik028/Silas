@@ -112,6 +112,15 @@ pub(crate) async fn models_at(base: &str) -> Result<Vec<String>> {
     Ok(installed_names(parse_response(&bytes)?))
 }
 
+/// Whether an installed model reads pictures. Older Ollama versions do not say; the picture is sent then.
+pub(crate) async fn reads_pictures(base: &str, model: &str) -> bool {
+    let url = format!("{base}/api/show");
+    let Ok(response) = send(http::client(&url).post(&url).json(&serde_json::json!({"model": model}))).await else { return true };
+    let Ok(bytes) = http::read_limited(response, MAX_RESPONSE_BYTES, "").await else { return true };
+    let shown: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+    shown["capabilities"].as_array().is_none_or(|found| found.iter().any(|name| name == "vision"))
+}
+
 pub(crate) fn clip(text: &str, max_bytes: usize) -> &str {
     let mut end = text.len().min(max_bytes);
     while !text.is_char_boundary(end) {

@@ -50,7 +50,8 @@
   {#if expanded || rows.length === 1}
     <ul class:nested={rows.length > 1}>
       {#each rows as row (row.id)}
-        {@const details = argumentsText(row)}
+        {@const command = toolCopy(row.name, row.arguments).command}
+        {@const details = command ?? argumentsText(row)}
         <li class={row.phase} class:failed={row.phase === "finished" && row.ok === false}>
           <button class="row" aria-expanded={!!open[row.id]} onclick={() => (open[row.id] = !open[row.id])}>
             <span class="state">
@@ -71,8 +72,8 @@
             <div class="details">
               <span class="tool">{row.name}</span>
               {#if details}
-                <span class="caption">Input</span>
-                <pre class="selectable">{details}</pre>
+                <span class="caption">{command ? "Command" : "Input"}</span>
+                <pre class="selectable" class:whole={!!command}>{details}</pre>
               {/if}
               {#if row.preview}
                 <span class="caption">{row.ok === false ? "Error" : "Result"}</span>
@@ -229,6 +230,10 @@
     color: var(--soft);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+  }
+
+  pre.whole {
+    max-height: none;
   }
 
   @keyframes spin {

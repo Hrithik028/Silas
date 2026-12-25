@@ -27,7 +27,8 @@ impl ToolLessons {
     pub fn learn(&self, bot_id: &str, steps: &[ToolStep]) {
         let mut by_bot = lock(&self.by_bot);
         let failures = by_bot.entry(bot_id.to_owned()).or_default();
-        for step in steps {
+        // The ids of windows and elements mean something else in the next reply.
+        for step in steps.iter().filter(|step| !crate::apps::TOOLS.contains(&step.name.as_str())) {
             let arguments = step.arguments.to_string();
             failures.retain(|f| !(f.name == step.name && f.arguments == arguments));
             if step.status == StepStatus::Failed {
@@ -103,6 +104,8 @@ mod tests {
         let note = lessons.note("jobby");
         assert!(note.contains(r#"- read_library_file {"file":"MEMORY.md"}: The tool failed: MEMORY.md is not in your library."#), "{note}");
         assert!(!note.contains("cv.pdf"));
+        lessons.learn("tally", &[step("app_read", "w1", StepStatus::Failed, "The person took back control of the computer.")]);
+        assert_eq!(lessons.note("tally"), "", "a window's id means nothing in the next reply");
         assert_eq!(lessons.note("other"), "");
     }
 

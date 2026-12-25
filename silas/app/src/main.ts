@@ -6,6 +6,12 @@ theme.init();
 
 async function start() {
   const target = document.getElementById("app")!;
+  if (new URLSearchParams(location.search).has("banner")) {
+    const { default: AppsBanner } = await import("./components/AppsBanner.svelte");
+    target.replaceChildren();
+    mount(AppsBanner, { target });
+    return;
+  }
   if (__SILAS_MOCK__) {
     await import("./mock/ipc");
   } else if (!("__TAURI_INTERNALS__" in window)) {

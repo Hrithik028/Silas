@@ -13,5 +13,6 @@ pub mod tools;
 
 pub use agent::{AgentEvent, AgentOutcome, AgentRequest, Inbox, NoInbox, StepStatus, ToolStep};
 pub use engine::{reply, ReplyRequest};
+pub use images::Image;
 pub use provider::{Action, ConnectedTask, KeyCheckOutcome, Reply};
-pub use tools::{Approver, Risk, ToolCall, ToolHost, ToolSpec};
+pub use tools::{Approver, Risk, ToolCall, ToolHost, ToolOutput, ToolSpec};

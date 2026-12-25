@@ -1,0 +1,60 @@
+name: Silas desktop trial
+
+# Lets the app tools use real windows on Windows: read, type, click, take a picture, and refuse.
+on:
+  pull_request:
+    paths:
+      - "silas/crates/silas-desktop/**"
+      - ".github/workflows/silas-desktop-trial.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: silas-desktop-trial-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  windows:
+    name: Windows desktop
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: silas
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: silas
+
+      - name: Lint
+        run: cargo clippy -p silas-desktop --all-targets --locked -- -D warnings
+
+      - name: Unit tests
+        run: cargo test -p silas-desktop --lib --locked
+
+      - name: Use real windows
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        env:
+          SILAS_TRIAL_PICTURES: ${{ runner.temp }}/pictures
+        run: cargo test -p silas-desktop --locked --test windows -- --ignored --nocapture --test-threads=1 --skip other_program
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: window-pictures
+          path: ${{ runner.temp }}/pictures
+          if-no-files-found: ignore
+          retention-days: 7

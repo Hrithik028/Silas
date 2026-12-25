@@ -4,7 +4,7 @@ use std::sync::Arc;
 use anyhow::{bail, ensure, Context, Result};
 use async_trait::async_trait;
 use serde_json::{json, Value};
-use silas_ai::{Action, Risk, ToolCall, ToolHost, ToolSpec};
+use silas_ai::{Action, Risk, ToolCall, ToolHost, ToolOutput, ToolSpec};
 use silas_browser::agent::web_url;
 use silas_browser::BrowserTools;
 use silas_connectors::framework::ConnectorHub;
@@ -13,12 +13,14 @@ use silas_core::model::Bot;
 use silas_core::skills::{self, Skill};
 use tauri::{AppHandle, Emitter};
 
+use crate::apps::{self, AppTools};
 use crate::browser::BotBrowser;
 use crate::commands::connectors::{open_browser, session};
 use crate::attachments;
 use crate::commands::replies::apply_action;
 use crate::documents::FileTools;
 use crate::dto::BrowserEvent;
+use crate::sandbox::{self, CommandTools};
 use crate::state::AppState;
 use crate::vault_gate::VaultGate;
 
@@ -219,6 +221,10 @@ pub struct AppToolHost {
     pub connectors: Option<ConnectorHub>,
     /// The person's files folder, when bots may use it.
     pub files: Option<FileTools>,
+    /// The sandbox's tools, when this bot may run commands and the sandbox is ready.
+    pub commands: Option<CommandTools>,
+    /// The apps on this computer, when this bot may use them.
+    pub apps: Option<Arc<AppTools>>,
     /// Offers `ask_bot`; off for a bot that is itself answering another bot.
     pub can_ask_bots: bool,
 }
@@ -333,12 +339,29 @@ impl AppToolHost {
 
 #[async_trait]
 impl ToolHost for AppToolHost {
+    fn may_retry(&self, call: &ToolCall) -> bool {
+        apps::TOOLS.contains(&call.name.as_str())
+    }
+
+    fn always_asks(&self, call: &ToolCall) -> bool {
+        sandbox::always_asks(call) || self.apps.as_ref().is_some_and(|apps| apps.always_asks(call))
+    }
+
     fn specs(&self) -> Vec<ToolSpec> {
         let mut specs = all_specs(self.app_actions(), self.application, self.browser.as_ref().map(|b| b.tools.as_ref()), self.connectors.as_ref());
         specs.extend(self.files.as_ref().map(FileTools::specs).unwrap_or_default());
+        specs.extend(self.commands.as_ref().map(CommandTools::specs).unwrap_or_default());
+        specs.extend(self.apps.as_ref().map(|_| apps::specs()).unwrap_or_default());
         specs.extend(self.ask_bot_spec());
         specs.extend(crate::commands::rooms::tool_specs(self));
         specs
+    }
+
+    async fn output(&self, call: &ToolCall) -> Result<ToolOutput> {
+        match self.apps.as_ref().filter(|_| apps::TOOLS.contains(&call.name.as_str())) {
+            Some(apps) => apps.call(call).await,
+            None => self.call(call).await.map(ToolOutput::from),
+        }
     }
 
     async fn call(&self, call: &ToolCall) -> Result<String> {
@@ -355,6 +378,9 @@ impl ToolHost for AppToolHost {
             if let Some(result) = files.call(call).await {
                 return result;
             }
+        }
+        if let Some(commands) = self.commands.as_ref().filter(|_| sandbox::TOOLS.contains(&call.name.as_str())) {
+            return commands.call(call).await;
         }
         let arguments = &call.arguments;
         match call.name.as_str() {

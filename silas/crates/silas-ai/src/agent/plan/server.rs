@@ -22,7 +22,7 @@ use tokio::{
     task::JoinHandle,
 };
 
-use crate::tools::ToolSpec;
+use crate::{images::Image, tools::ToolSpec};
 
 /// A tool call the program made; it waits until `answer` is sent.
 pub(super) struct Asked {
@@ -35,6 +35,7 @@ pub(super) struct Asked {
 pub(super) struct Answer {
     pub(super) output: String,
     pub(super) ok: bool,
+    pub(super) images: Vec<Image>,
 }
 
 struct Access {
@@ -131,8 +132,9 @@ impl ServerHandler for Handler {
         let (answer, answered) = oneshot::channel();
         let asked = Asked { name: request.name.into_owned(), arguments: Value::Object(request.arguments.unwrap_or_default()), answer };
         self.calls.send(asked).await.map_err(|_| over())?;
-        let Answer { output, ok } = answered.await.map_err(|_| over())?;
-        let content = vec![ContentBlock::text(output)];
+        let Answer { output, ok, images } = answered.await.map_err(|_| over())?;
+        let mut content = vec![ContentBlock::text(output)];
+        content.extend(images.into_iter().map(|image| ContentBlock::image(image.base64, image.mime)));
         Ok(if ok { CallToolResult::success(content) } else { CallToolResult::error(content) }.into())
     }
 }

@@ -74,6 +74,7 @@ pub(crate) fn save_or_resend(state: &AppState, chat_id: &str, body: &str, attach
     }
     let title = if body.is_empty() { attachments.first().map(|a| a.name.clone()).unwrap_or_default() } else { body.to_owned() };
     let message = Message { attachments, ..new_message("user", body.to_owned()) };
+    state.apps.person_wrote();
     let mut ws = state.ws();
     let chat = find_chat(&mut ws, chat_id)?;
     let fresh = !chat.messages.iter().any(conversation);
@@ -303,10 +304,12 @@ pub(crate) async fn run_turn(app: &AppHandle, state: &Arc<AppState>, turn: Turn)
     if !asked {
         let _ = app.emit("reply:delta", ReplyDelta { chat_id: &chat_id, bot_id: &bot.id, text: "" });
     }
+    let apps = if asked { None } else { crate::apps::for_turn(app, state, &bot) };
     let approver = AppApprover {
         approvals: state.approvals.clone(),
         chat_id: chat_id.clone(),
         bot_id: bot.id.clone(),
+        apps: apps.clone(),
         notify: {
             let app = app.clone();
             Box::new(move |request| {
@@ -327,10 +330,13 @@ pub(crate) async fn run_turn(app: &AppHandle, state: &Arc<AppState>, turn: Turn)
         }
     };
     let files = crate::documents::for_turn(app, state);
+    let commands = crate::sandbox::for_turn(app, state, &bot);
+    request.instructions = crate::apps::with_note(crate::sandbox::with_note(request.instructions, commands.as_ref()), apps.as_deref());
     let inbox: Box<dyn Inbox> = if own_chat && !asked { Box::new(ChatInbox { state: state.clone(), chat_id: chat_id.clone() }) } else { Box::new(NoInbox) };
     let worker = state.clone();
-    let host = AppToolHost { app: app.clone(), state: state.clone(), chat_id, bot, own_chat, browser, application, connectors, files, can_ask_bots: !asked };
+    let host = AppToolHost { app: app.clone(), state: state.clone(), chat_id, bot, own_chat, browser, application, connectors, files, commands, apps: apps.clone(), can_ask_bots: !asked };
     let outcome = agent::run(request, &host, &approver, inbox.as_ref(), move |event| {
+        crate::apps::notice_event(apps.as_deref(), &event);
         if !asked {
             emit_tool(&emitter, &worker, &id, &bot_id, event);
         }

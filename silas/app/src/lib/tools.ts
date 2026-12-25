@@ -1,5 +1,5 @@
 import { fileName } from "./format";
-import type { ProposedAction } from "./types";
+import type { AboutApp, ProposedAction } from "./types";
 import type { IconName } from "../components/Icon.svelte";
 
 export interface ToolCopy {
@@ -12,6 +12,8 @@ export interface ToolCopy {
   running: string;
   /** Extra context for the approval card. */
   note?: string;
+  /** The exact command this step runs, always shown in full. */
+  command?: string;
 }
 
 type Args = Record<string, unknown>;
@@ -32,6 +34,11 @@ function host(url: string): string {
   } catch {
     return url;
   }
+}
+
+/** Writes out characters that are invisible or reorder text, so a command can't look like another one. */
+export function plainCommand(text: string): string {
+  return text.replace(/(?![\n\t])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`);
 }
 
 /** Connector tools arrive as `server__tool_name`. */
@@ -198,6 +205,47 @@ export function toolCopy(name: string, args: Args): ToolCopy {
         note: `${to} answers in the room, then the asking bot continues.`,
       };
     }
+    case "run_command": {
+      const command = typeof args.command === "string" ? plainCommand(args.command) : "";
+      const internet = args.internet !== undefined && args.internet !== null && args.internet !== false;
+      const where = internet ? "with internet access" : "in the sandbox";
+      return {
+        icon: "terminal",
+        ask: `Run a command ${where}`,
+        running: `Running a command ${where}`,
+        done: `Ran a command ${where}`,
+        command,
+        note: internet
+          ? "It can download from the internet and send out anything in this bot’s work folder. It can’t reach your other files, this computer or your home network."
+          : "It runs without internet and sees only this bot’s work folder.",
+      };
+    }
+    case "command_output":
+      return { icon: "terminal", ask: "Check on a background command", running: "Checking on a background command", done: "Checked on a background command" };
+    case "command_stop":
+      return { icon: "terminal", ask: "Stop a background command", running: "Stopping a background command", done: "Stopped a background command" };
+    case "app_list_windows":
+      return { icon: "monitor", ask: "See which apps are open", running: "Looking at the open apps", done: "Looked at the open apps" };
+    case "app_read":
+      return { icon: "monitor", ask: "Read an app’s window", running: "Reading an app’s window", done: "Read an app’s window" };
+    case "app_screenshot":
+      return { icon: "monitor", ask: "Take a picture of an app’s window", running: "Taking a picture of a window", done: "Took a picture of an app’s window" };
+    case "app_open": {
+      const app = str(args, "app") || "an app";
+      return { icon: "monitor", ask: `Open ${app}`, running: `Opening ${app}`, done: `Opened ${app}` };
+    }
+    case "app_click":
+      return { icon: "monitor", ask: "Click in an app", running: "Clicking in an app", done: "Clicked in an app" };
+    case "app_type": {
+      const text = quoted(plainCommand(str(args, "text")));
+      return { icon: "monitor", ask: `Type ${text} in an app`, running: `Typing ${text}`, done: `Typed ${text} in an app` };
+    }
+    case "app_press": {
+      const keys = str(args, "keys") || "a key";
+      return { icon: "monitor", ask: `Press ${keys} in an app`, running: `Pressing ${keys}`, done: `Pressed ${keys} in an app` };
+    }
+    case "app_scroll":
+      return { icon: "monitor", ask: "Scroll in an app", running: "Scrolling in an app", done: "Scrolled in an app" };
     case "use_connector":
       return {
         icon: "link",
@@ -212,7 +260,45 @@ export function toolCopy(name: string, args: Args): ToolCopy {
   }
 }
 
+/** The approval card of a step in an app on the computer, worded from what Silas itself knows about it. */
+export function appApproval(tool: string, args: Args, about: AboutApp, bot: string): { title: string; note: string; args: Args } {
+  if (about.allow) {
+    return {
+      title: `Allow ${about.app} for ${bot}?`,
+      note: `${bot} can then read what is in ${about.app}. Clicking and typing in it still follow this bot’s approval setting. You can take this back in the bot’s panel.`,
+      args: { program: about.exe },
+    };
+  }
+  const element = about.element ? `the ${plainCommand(about.element).replace(/^edit\b/, "field")}` : "";
+  const place = `${element ? `${element} in ` : ""}${about.app}`;
+  const typed = typeof args.text === "string" ? args.text : "";
+  const click = `${args.double === true ? "Double-click" : args.button === "right" ? "Right-click" : "Click"} ${place}`;
+  const titles: Record<string, string> = {
+    app_read: `Read ${about.app}`,
+    app_screenshot: `Take a picture of ${about.app}`,
+    app_open: `Open ${about.app}`,
+    app_click: click,
+    app_type: `Type in ${place}`,
+    app_press: `Press ${str(args, "keys")} in ${about.app}`,
+    app_scroll: `Scroll ${str(args, "direction") || "down"} in ${about.app}`,
+  };
+  return {
+    title: titles[tool] ?? toolCopy(tool, args).ask,
+    note: "This happens on your real computer. Press Esc or move the mouse to take back control.",
+    args: {
+      text: plainCommand(typed).replace(/\t/g, " [Tab] "),
+      times: typeof args.times === "number" && args.times > 1 ? String(args.times) : "",
+      enter: args.enter === true ? "Pressed after typing" : "",
+      program: about.exe,
+    },
+  };
+}
+
 const LABELS: Record<string, string> = {
+  program: "Program",
+  text: "Text",
+  times: "Times",
+  enter: "Enter",
   title: "Title",
   body: "Note",
   query: "Search",
@@ -225,6 +311,7 @@ const LABELS: Record<string, string> = {
   to_bot: "To",
   task: "Task",
   question: "Question",
+  timeout_seconds: "Time limit",
 };
 
 /** The arguments as label / value pairs, long values kept whole for the card to scroll. */

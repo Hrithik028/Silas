@@ -9,6 +9,7 @@ use crate::state::{Res, Shared};
 /// Events a paired phone or tablet receives, the same ones the Silas window listens to.
 pub const EVENTS: &[&str] = &[
     "agent:tool",
+    "apps:changed",
     "approval:request",
     "browser:status",
     "reply:delta",
@@ -19,6 +20,7 @@ pub const EVENTS: &[&str] = &[
     "routine:changed",
     "routine:removed",
     "routine:run",
+    "sandbox:changed",
     "update:available",
 ];
 
@@ -70,7 +72,14 @@ pub async fn run(app: &AppHandle, command: &str, a: &Value) -> Res<Value> {
         "actions_resolve" => out(
             replies::actions_resolve(app, s(), arg(a, "chatId")?, arg(a, "actionId")?, arg(a, "approve")?).await,
         ),
-        "approval_resolve" => out(replies::approval_resolve(s(), arg(a, "requestId")?, arg(a, "approve")?).await),
+        "approval_resolve" => {
+            let (request_id, approve): (String, bool) = (arg(a, "requestId")?, arg(a, "approve")?);
+            // Security invariant: a paired phone can't give a bot an app on this computer.
+            if approve && s().get()?.approvals.pc_only(&request_id) {
+                return Err(ON_COMPUTER.into());
+            }
+            out(replies::approval_resolve(s(), request_id, approve).await)
+        }
         "attachment_paste" => out(replies::attachment_paste(s(), arg(a, "name")?, arg(a, "data")?).await),
         "attachment_remove" => out(replies::attachment_remove(s(), arg(a, "id")?).await),
         "attachment_image" => out(replies::attachment_image(s(), arg(a, "path")?).await),
@@ -121,6 +130,9 @@ pub async fn run(app: &AppHandle, command: &str, a: &Value) -> Res<Value> {
         "routine_save_approve" => {
             out(routines::routine_save_approve(s(), arg(a, "requestId")?, arg(a, "callId")?, arg(a, "enable")?).await)
         }
+
+        "apps_status" => out(crate::apps::apps_status(s()).await),
+        "sandbox_status" => out(crate::sandbox::sandbox_status(s()).await),
 
         "update_status" => out(updates::update_status(app, s()).await),
         "update_overview" => out(updates::update_overview(app, s()).await),

@@ -117,6 +117,8 @@ jobs:
             args: ""
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    # GitHub sometimes has no macOS runner free and gives the job up.
+    continue-on-error: ${{ matrix.name == 'macOS universal' }}
     steps:
       - uses: actions/checkout@v7
 
