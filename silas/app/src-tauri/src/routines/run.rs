@@ -2,14 +2,16 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use silas_ai::agent::{self, AgentEvent, AgentRequest};
-use silas_ai::subscription;
+use silas_ai::{subscription, ToolHost};
 use silas_core::model::{Bot, Chat, Message, Routine};
 use silas_core::routines::{RoutineRun, RunStatus};
+use silas_core::triggers::Event;
 use silas_core::Store;
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_notification::NotificationExt;
 
 use super::approver::RoutineApprover;
+use super::outside::{self, CarefulHost};
 use super::view::{detail, run_view};
 use crate::commands::replies::{answer_waiting, picked_up, skills_for};
 use crate::dto::{message_view, ReplyDelta, ReplyDone, ReplyError, ToolEvent};
@@ -124,8 +126,9 @@ fn end_early(app: &AppHandle, state: &AppState, routine: &Routine, run: &Routine
     emit_routine(app, state, &routine.id);
 }
 
-/// Runs a routine whose run was recorded with `run_start` and which the caller claimed.
-pub fn start_run(app: AppHandle, state: Arc<AppState>, routine: Routine, run: RoutineRun) {
+/// Runs a routine whose run was recorded and which the caller claimed. `events` started it; when
+/// its chat is busy they go back to wait.
+pub fn start_run(app: AppHandle, state: Arc<AppState>, routine: Routine, run: RoutineRun, events: Vec<Event>) {
     emit_run(&app, &state, &run);
     let prepared = routine_bot(&state, &routine).and_then(|bot| Ok((routine_chat(&state, &routine, &bot)?, bot)));
     let (chat_id, bot) = match prepared {
@@ -138,13 +141,18 @@ pub fn start_run(app: AppHandle, state: Arc<AppState>, routine: Routine, run: Ro
     let started = state.replies.start(&chat_id, || {
         let mut guard = guard();
         let task = tokio::spawn(async move {
-            let result = turn(&guard.app, &guard.state, &guard.routine, &bot, &guard.chat_id, &guard.run_id).await;
+            let result = turn(&guard.app, &guard.state, &guard.routine, &bot, &guard.chat_id, &guard.run_id, &events).await;
             guard.complete(&bot.id, result);
             answer_waiting(&guard.app, &guard.state, &guard.chat_id).await;
         });
         task.abort_handle()
     });
-    if !started {
+    if !started && run.event_count > 0 {
+        if let Err(error) = state.store.events_put_back(&run.id) {
+            eprintln!("Could not keep the routine's events: {error:#}");
+        }
+        end_early(&app, &state, &routine, &run, RunStatus::Skipped, "Waiting: a reply was still running in the routine’s chat.");
+    } else if !started {
         end_early(&app, &state, &routine, &run, RunStatus::Skipped, "Skipped: a reply was still running in the routine’s chat.");
     }
 }
@@ -221,16 +229,20 @@ fn conversation(message: &Message) -> bool {
 }
 
 /// The routine chat's recent conversation, then the routine's task as the person's message.
-fn history(state: &AppState, chat_id: &str, routine: &Routine) -> Vec<Message> {
+fn history(state: &AppState, chat_id: &str, routine: &Routine, events: &[Event]) -> Vec<Message> {
     let mut messages: Vec<Message> = {
         let ws = state.ws();
         ws.chats.iter().find(|c| c.id == chat_id).map(|c| c.messages.iter().filter(|m| conversation(m)).cloned().collect()).unwrap_or_default()
     };
     messages.drain(..messages.len().saturating_sub(HISTORY));
-    let task = format!(
-        "[Routine “{}”, run on its schedule. Nobody is watching right now, so do the task and report the result; don't ask questions.]\n\n{}",
-        routine.name, routine.prompt
-    );
+    let task = if events.is_empty() {
+        format!(
+            "[Routine “{}”, run on its schedule. Nobody is watching right now, so do the task and report the result; don't ask questions.]\n\n{}",
+            routine.name, routine.prompt
+        )
+    } else {
+        outside::task(routine, events, &new_id())
+    };
     messages.push(new_message("user", task));
     messages
 }
@@ -253,8 +265,9 @@ fn emit_event(app: &AppHandle, state: &AppState, chat_id: &str, bot_id: &str, ev
     let _ = app.emit("agent:tool", tool);
 }
 
-async fn turn(app: &AppHandle, state: &Arc<AppState>, routine: &Routine, bot: &Bot, chat_id: &str, run_id: &str) -> Result<String> {
-    let header = state.append(chat_id, new_message("app", format!("Routine: {}", routine.name)))?;
+async fn turn(app: &AppHandle, state: &Arc<AppState>, routine: &Routine, bot: &Bot, chat_id: &str, run_id: &str, events: &[Event]) -> Result<String> {
+    let title = if events.is_empty() { format!("Routine: {}", routine.name) } else { format!("Routine: {} · {}", routine.name, outside::started_by(events)) };
+    let header = state.append(chat_id, new_message("app", title))?;
     let _ = app.emit("reply:done", ReplyDone { chat_id: chat_id.to_owned(), bot_id: None, message: Some(message_view(&header, &[])), actions: Vec::new(), more: true });
     let _ = app.emit("reply:delta", ReplyDelta { chat_id, bot_id: &bot.id, text: "" });
 
@@ -263,11 +276,12 @@ async fn turn(app: &AppHandle, state: &Arc<AppState>, routine: &Routine, bot: &B
     subscription::check_tools([bot.connection.provider]).await;
     let (skills, access) = skills_for(state, bot);
     let instructions = system_prompt(&bot.instructions, &user_name, &notes, &skills, access);
-    let history = history(state, chat_id, routine);
+    let history = history(state, chat_id, routine, events);
     let openai_default_model = state.ws().openai_default_model.clone();
     let session_key = state.session_key(bot.connection.provider);
 
-    let apps = crate::apps::for_turn(app, state, bot);
+    let asks_always = outside::asks_always(routine, events);
+    let apps = if asks_always { None } else { crate::apps::for_turn(app, state, bot) };
     let approver = {
         let (waiting_app, waiting_state) = (app.clone(), state.clone());
         let (routine, run_id, bot_name) = (routine.clone(), run_id.to_owned(), bot.name.clone());
@@ -290,22 +304,27 @@ async fn turn(app: &AppHandle, state: &Arc<AppState>, routine: &Routine, bot: &B
         history,
         session_key,
         openai_default_model,
-        autonomy: routine.autonomy_override.unwrap_or(bot.autonomy),
+        autonomy: outside::autonomy(routine.autonomy_override.unwrap_or(bot.autonomy), asks_always),
         ..AgentRequest::default()
     };
     let browser = Some(state.embedded.get(app, &state.data_dir, &state.store, &bot.id));
     let application = if lock(&state.local).external_browser { ApplicationBrowser::External } else { ApplicationBrowser::Embedded };
     let job_folder = state.ws().job_folder.clone();
     let connectors = state.connections.hub_for(&state.store, &job_folder, &bot.id).await.map_err(|error| eprintln!("Connectors are unavailable this run: {error:#}")).ok();
-    let host = AppToolHost { app: app.clone(), state: state.clone(), chat_id: chat_id.to_owned(), bot: bot.clone(), own_chat: true, browser, application, connectors, files: crate::documents::for_turn(app, state), commands, apps: apps.clone(), can_ask_bots: true };
+    let host = AppToolHost { app: app.clone(), state: state.clone(), chat_id: chat_id.to_owned(), bot: bot.clone(), own_chat: true, browser, application, connectors, files: crate::documents::for_turn(app, state), commands, apps: apps.clone(), can_ask_bots: !asks_always };
     let inbox = ChatInbox { state: state.clone(), chat_id: chat_id.to_owned() };
     let (emitter, worker, id, bot_id) = (app.clone(), state.clone(), chat_id.to_owned(), bot.id.clone());
-    let outcome = agent::run(request, &host, &approver, &inbox, move |event| {
+    let careful = asks_always.then(|| CarefulHost::new(&host, host.connectors.as_ref()));
+    let tools: &dyn ToolHost = careful.as_ref().map_or(&host, |careful| careful);
+    let outcome = agent::run(request, tools, &approver, &inbox, move |event| {
         crate::apps::notice_event(apps.as_deref(), &event);
         emit_event(&emitter, &worker, &id, &bot_id, event);
     })
     .await?;
-    state.tool_lessons.learn(&bot.id, &outcome.steps);
+    // Security invariant: a failed call's arguments go into the bot's later instructions, which outside text must not reach.
+    if !asks_always {
+        state.tool_lessons.learn(&bot.id, &outcome.steps);
+    }
     Ok(outcome.text)
 }
 

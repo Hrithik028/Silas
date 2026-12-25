@@ -201,6 +201,7 @@ pub async fn gmail_connect(app: AppHandle, shared: State<'_, Shared>, request: G
         gmail::store(&auth).map_err(text)?;
         shared.get()?.connections.forget(GoogleConnector::ID);
     }
+    shared.get()?.routines.events.check_mail_now();
     let missing = match &auth {
         GmailAuth::OAuth(credential) => credential.missing(),
         GmailAuth::AppPassword(_) => Vec::new(),

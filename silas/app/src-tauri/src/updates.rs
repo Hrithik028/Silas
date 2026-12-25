@@ -283,6 +283,8 @@ async fn apply(app: &AppHandle, _update: &tauri_plugin_updater::Update, bytes: V
 #[cfg(not(windows))]
 async fn apply(app: &AppHandle, update: &tauri_plugin_updater::Update, bytes: Vec<u8>) -> Result<()> {
     update.install(&bytes).context("The update could not be installed")?;
+    // The new process would find this one still holding the single-instance name and quit.
+    tauri_plugin_single_instance::destroy(app);
     app.restart();
 }
 

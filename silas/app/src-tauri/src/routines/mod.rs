@@ -1,4 +1,7 @@
 mod approver;
+pub mod events;
+pub mod hooks;
+mod outside;
 pub(crate) mod run;
 pub mod scheduler;
 pub mod view;
@@ -8,6 +11,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use silas_core::model::Routine;
+use silas_core::triggers::{describe_when, read_when, Triggers};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::Notify;
 
@@ -20,6 +24,7 @@ pub use run::start_run;
 #[derive(Default)]
 pub struct Routines {
     wake: Notify,
+    pub events: events::EventState,
     running: std::sync::Mutex<HashSet<String>>,
     /// Approval cards of routine runs that wait for the person, by tool call id.
     waiting: std::sync::Mutex<HashMap<String, ApprovalRequest>>,
@@ -28,9 +33,10 @@ pub struct Routines {
 }
 
 impl Routines {
-    /// Wakes the scheduler so it sees a changed routine.
+    /// Wakes the scheduler and the event loop so they see a changed routine.
     pub fn changed(&self) {
         self.wake.notify_one();
+        self.events.wake.notify_one();
     }
 
     /// Marks the routine as running; false when a run of it is already going.
@@ -99,10 +105,25 @@ pub fn notify_changed(app: &AppHandle, state: &AppState, routine: &Routine) {
     let _ = app.emit("routine:changed", view::detail(state, routine));
 }
 
-/// A routine a bot proposed with `save_routine`: its words read as a real schedule when they can be.
-pub fn from_tool(bot_id: &str, name: String, prompt: String, words: Option<&str>, enable: bool, now_ms: i64) -> Routine {
-    let schedule = words.and_then(|text| silas_core::routines::Schedule::parse_natural(text).ok());
-    let runs = schedule.as_ref().is_some_and(|s| s.next_after_ms(now_ms).is_some());
+/// The arguments of a bot's `save_routine` call.
+#[derive(Default)]
+pub struct Proposal {
+    pub name: String,
+    pub prompt: String,
+    /// When it should run, in plain words.
+    pub words: Option<String>,
+    /// The events the bot named exactly.
+    pub named: Triggers,
+}
+
+/// A routine a bot proposed with `save_routine`: its words read as a real schedule or event when
+/// they can be.
+pub fn from_tool(bot_id: &str, proposal: Proposal, enable: bool, now_ms: i64) -> Routine {
+    let Proposal { name, prompt, words, named } = proposal;
+    let words = words.as_deref();
+    let when = read_when(words, named, chrono::DateTime::from_timestamp_millis(now_ms).unwrap_or_default());
+    let schedule = when.schedule;
+    let runs = when.triggers.any() || schedule.as_ref().is_some_and(|s| s.next_after_ms(now_ms).is_some());
     Routine {
         name,
         prompt,
@@ -115,19 +136,22 @@ pub fn from_tool(bot_id: &str, name: String, prompt: String, words: Option<&str>
         enabled: enable && runs,
         was_enabled: enable && runs,
         schedule_v2: schedule,
+        triggers: when.triggers,
         created_here: true,
         ..Routine::default()
     }
 }
 
 /// Saves the routine of an approved `save_routine` call and says what happened, for the model.
-pub fn save_from_tool(app: &AppHandle, state: &Arc<AppState>, bot_id: &str, name: String, prompt: String, words: Option<&str>, enable: bool) -> Result<String> {
-    let routine = from_tool(bot_id, name, prompt, words, enable, crate::state::now_ms());
+pub fn save_from_tool(app: &AppHandle, state: &Arc<AppState>, bot_id: &str, proposal: Proposal, enable: bool) -> Result<String> {
+    let routine = from_tool(bot_id, proposal, enable, crate::state::now_ms());
     let saved = save(app, state, &routine)?;
-    let when = saved.schedule_v2.as_ref().map(silas_core::routines::Schedule::describe);
-    Ok(match (saved.enabled, when) {
+    let when = describe_when(saved.schedule_v2.as_ref(), &saved.triggers);
+    let key = if saved.triggers.webhook { " The person makes the webhook's key in Routines; you can't see it." } else { "" };
+    let note = match (saved.enabled, when) {
         (true, Some(when)) => format!("Saved the routine “{}”. It is on: {when}.", saved.name),
         (false, Some(when)) => format!("Saved the routine “{}” paused ({when}). The person can turn it on in Routines.", saved.name),
         (_, None) => format!("Saved the routine “{}” paused. Its schedule could not be read, so the person sets one in Routines.", saved.name),
-    })
+    };
+    Ok(note + key)
 }

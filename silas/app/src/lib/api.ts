@@ -40,11 +40,15 @@ import type {
   ReplyDone,
   ReplyError,
   ReplyPickedUp,
+  BackgroundSettings,
+  EmailFilter,
   RoutineDraft,
   RoutineRun,
   RoutineSchedule,
   RoutineView,
+  RoutineWebhook,
   SchedulePreview,
+  WhenPreview,
   SearchHit,
   Skill,
   ToolEvent,
@@ -192,6 +196,16 @@ export const api = {
   /** Reads plain words or checks a structured schedule; gives the next three run times. */
   schedulePreview: (text: string | null, schedule: RoutineSchedule | null) =>
     invoke<SchedulePreview>("schedule_preview", { text, schedule }),
+  /** What would start a routine a bot proposed, from its `save_routine` arguments. */
+  routineWhenPreview: (text: string | null, email: Partial<EmailFilter> | null, webhook: boolean) =>
+    invoke<WhenPreview>("routine_when_preview", { text, email, webhook }),
+  /** Only on the computer, like the next three. */
+  routineWebhook: (id: string) => invoke<RoutineWebhook>("routine_webhook", { id }),
+  /** Makes a new key, shown once; an earlier one stops working. */
+  routineWebhookKey: (id: string) => invoke<RoutineWebhook>("routine_webhook_key", { id }),
+  backgroundGet: () => invoke<BackgroundSettings>("background_get"),
+  backgroundSet: (settings: Partial<BackgroundSettings>) =>
+    invoke<BackgroundSettings>("background_set", { keepRunning: settings.keepRunning ?? null, startWithComputer: settings.startWithComputer ?? null }),
   /** Steps of unattended routine runs still waiting for the person. */
   routineApprovals: () => invoke<ApprovalRequest[]>("routine_approvals"),
   /** Approves a `save_routine` step and says whether the routine starts on or paused. */

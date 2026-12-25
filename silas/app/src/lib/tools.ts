@@ -142,7 +142,7 @@ export function toolCopy(name: string, args: Args): ToolCopy {
         ask: routine ? `Save a routine called ${quoted(routine)}` : "Save a routine",
         running: "Saving a routine",
         done: routine ? `Saved the routine ${quoted(routine)}` : "Saved a routine",
-        note: "You see when it would run, then turn it on or save it paused.",
+        note: "You see what would start it, then turn it on or save it paused.",
       };
     }
     case "open_browser": {

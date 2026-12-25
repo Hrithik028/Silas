@@ -20,7 +20,8 @@
         "minHeight": 570,
         "backgroundColor": "#0e131c",
         "center": true,
-        "preventOverflow": true
+        "preventOverflow": true,
+        "visible": false
       }
     ],
     "security": {

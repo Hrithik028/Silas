@@ -36,7 +36,8 @@ fn out<T: Serialize>(result: Res<T>) -> Res<Value> {
 
 /// Runs one Silas command for a paired device. Security invariant: only commands listed here are
 /// reachable from the network; anything that reveals or takes a secret (passwords, one-time codes,
-/// API keys, connector settings) or acts on the computer's own screen and files stays on the computer.
+/// API keys, connector settings) or acts on the computer's own screen and files stays on the computer, as do webhook keys and
+/// whether Silas keeps running or starts with the computer.
 pub async fn run(app: &AppHandle, command: &str, a: &Value) -> Res<Value> {
     let s = || app.state::<Shared>();
     let app = app.clone();
@@ -120,12 +121,13 @@ pub async fn run(app: &AppHandle, command: &str, a: &Value) -> Res<Value> {
         "jobs_scan" => out(connectors::jobs_scan(app, s(), arg(a, "chatId")?).await),
 
         "routines_list" => out(routines::routines_list(s(), arg(a, "botId")?).await),
-        "routine_save" => out(routines::routine_save(app, s(), arg(a, "draft")?).await),
+        "routine_save" => out(routines::routine_save_from_phone(app, s(), arg(a, "draft")?).await),
         "routine_delete" => out(routines::routine_delete(app, s(), arg(a, "id")?).await),
         "routine_toggle" => out(routines::routine_toggle(app, s(), arg(a, "id")?, arg(a, "enabled")?).await),
         "routine_run_now" => out(routines::routine_run_now(app, s(), arg(a, "id")?).await),
         "routine_runs" => out(routines::routine_runs(s(), arg(a, "routineId")?, arg(a, "limit")?).await),
         "schedule_preview" => out(routines::schedule_preview(arg(a, "text")?, arg(a, "schedule")?).await),
+        "routine_when_preview" => out(routines::routine_when_preview(arg(a, "text")?, arg(a, "email")?, arg(a, "webhook")?).await),
         "routine_approvals" => out(routines::routine_approvals(s()).await),
         "routine_save_approve" => {
             out(routines::routine_save_approve(s(), arg(a, "requestId")?, arg(a, "callId")?, arg(a, "enable")?).await)

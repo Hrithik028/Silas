@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { routines, STATUS_LABEL, whenLabel } from "../../lib/routines.svelte";
+  import { nextLabel, routines, STATUS_LABEL } from "../../lib/routines.svelte";
   import type { Bot } from "../../lib/types";
   import Icon from "../Icon.svelte";
 
@@ -33,7 +33,7 @@
           {:else if routine.lastStatus === "needs_approval" || routine.lastStatus === "failed"}
             {STATUS_LABEL[routine.lastStatus]}
           {:else if routine.enabled}
-            Next: {whenLabel(routine.nextRunAt)}
+            {routine.eventNote ? "Needs a look" : routine.nextRunAt !== null && !routine.waitingEvents ? `Next: ${nextLabel(routine)}` : nextLabel(routine)}
           {:else}
             {routine.pausedReason ? "Paused by Silas" : "Paused"}
           {/if}

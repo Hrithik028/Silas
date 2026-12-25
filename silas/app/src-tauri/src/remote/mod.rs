@@ -1,4 +1,4 @@
-mod devices;
+pub mod devices;
 mod dispatch;
 mod server;
 

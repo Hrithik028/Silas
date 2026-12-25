@@ -561,9 +561,9 @@ export interface RoutineView {
   /** Where results are posted; null until the first run makes the routine's chat. */
   chatId: string | null;
   enabled: boolean;
-  /** Null for an imported routine whose schedule could not be read. */
+  /** Null when only events start it, or for an imported routine whose schedule could not be read. */
   schedule: RoutineSchedule | null;
-  /** The schedule in plain words. */
+  /** Everything that starts it, in plain words. */
   scheduleText: string;
   /** Epoch milliseconds. */
   nextRunAt: number | null;
@@ -575,6 +575,49 @@ export interface RoutineView {
   running: boolean;
   /** Null uses the bot's own setting. */
   autonomyOverride: Autonomy | null;
+  triggers: RoutineTriggers;
+  /** Emails or webhook calls waiting for a run. */
+  waitingEvents: number;
+  /** Why events wait, can't arrive or were dropped. */
+  eventNote: string | null;
+}
+
+/** Which new emails start a routine; commas separate alternatives, and every field that is set must match. */
+export interface EmailFilter {
+  from: string;
+  subject: string;
+  words: string;
+  label: string;
+}
+
+/** What starts a routine besides its schedule. */
+export interface RoutineTriggers {
+  email: EmailFilter | null;
+  webhook: boolean;
+}
+
+/** What would start a routine a bot proposed. */
+export interface WhenPreview {
+  summary: string;
+  triggers: RoutineTriggers;
+  /** The next three scheduled runs, epoch milliseconds. */
+  next: number[];
+  error: string | null;
+  /** It would run if it were turned on. */
+  runs: boolean;
+}
+
+export interface RoutineWebhook {
+  url: string;
+  hasKey: boolean;
+  /** Only right after a new key was made; Silas does not keep it. */
+  key: string | null;
+}
+
+export interface BackgroundSettings {
+  /** Closing the window leaves Silas in the system tray. */
+  keepRunning: boolean;
+  startWithComputer: boolean;
 }
 
 export interface RoutineDraft {
@@ -583,7 +626,9 @@ export interface RoutineDraft {
   name: string;
   prompt: string;
   botId: string;
-  schedule: RoutineSchedule;
+  /** Null when only an email or webhook starts it. */
+  schedule: RoutineSchedule | null;
+  triggers: RoutineTriggers;
   enabled: boolean;
   autonomyOverride: Autonomy | null;
 }
@@ -597,6 +642,8 @@ export interface RoutineRun {
   summary: string;
   chatId: string | null;
   chatMessageId: string | null;
+  /** How many emails or webhook calls started it; 0 for a scheduled or manual run. */
+  eventCount: number;
 }
 
 export interface SchedulePreview {

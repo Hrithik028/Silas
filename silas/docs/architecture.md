@@ -323,6 +323,21 @@ New code goes in new files you own.
 - Motion and polish pass: message entrance, typing, panel transitions, skeleton loading, empty states, keyboard
   shortcuts sheet (Ctrl+/), focus rings, reduced motion respected everywhere, light theme toggle.
 
+# Routines that start from events
+
+- `silas-core::triggers`: a routine has `triggers { email?: { from, subject, words, label }, webhook }` next to its
+  optional schedule. Store v6 adds `routine_events` (the waiting queue), `routine_watches` (where email checking is)
+  and `routine_hooks` (key hashes). Events within a minute become one run, at most 20 runs an hour for each routine.
+- `silas-connectors::mail_watch`: one Gmail `history.list` for each check, every 2 minutes, only while an email
+  routine is on. Each routine then searches only the new messages.
+- `app/routines/hooks`: `POST http://127.0.0.1:<port>/hook/<routine id>` with `Authorization: Bearer <key>` or
+  `X-Silas-Key`. Loopback only, its own listener, open only while a webhook routine is on.
+- `app/routines/outside`: event text reaches the model between marks that carry a random value, and every routine
+  with an event trigger asks before risky steps, whatever its bot's autonomy. A new way to give a run tools must go
+  through `outside::CarefulHost`.
+- `app/background`: tray icon, close to tray, start with the computer (`--hidden`), one running copy.
+- Phones can see and toggle these routines. Webhook keys and the background settings stay on the computer.
+
 # Apps on the person's computer (Windows)
 
 - `silas-desktop` is portable behind the `Desktop` trait (its tests use a fake); `windows/` is the only backend. Elsewhere
@@ -332,6 +347,7 @@ New code goes in new files you own.
 - `session::AppSession` is one bot turn: it names windows and elements, asks before an app's first use and checks the
   grant before each step. `windows/` checks program, front window and element again right before each piece of input.
 - `app/apps` keeps the switch and the allowed programs (full path, for each bot) in this device's `LocalSettings`,
-  and shows the banner window. Phones can see them but not change them, nor approve an app.
+  and shows the banner window. Phones can see them but not change them, nor approve an app. Runs that outside text
+  can reach (`outside::CarefulHost`) are never offered these tools.
 - `ToolOutput` carries pictures to the model. Only the last two stay in the running conversation and none is saved.
   OpenAI, Anthropic and MCP take them inside the tool result; the other providers get a user message after it.

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { draftOf, routines, STATUS_LABEL, whenLabel } from "../../lib/routines.svelte";
+  import { draftOf, nextLabel, routines, STATUS_LABEL } from "../../lib/routines.svelte";
   import { app } from "../../lib/state.svelte";
   import type { RoutineView } from "../../lib/types";
   import BotAvatar from "../BotAvatar.svelte";
@@ -40,7 +40,8 @@
     if (routine.pausedReason) return { text: "Paused by Silas", tone: "failed" };
     if (!routine.enabled) return { text: "Paused", tone: "idle" };
     if (routine.lastStatus === "failed") return { text: "Last run failed", tone: "failed" };
-    return { text: whenLabel(routine.nextRunAt, now), tone: "next" };
+    if (routine.eventNote) return { text: "Needs a look", tone: "needs_approval" };
+    return { text: nextLabel(routine, now), tone: "next" };
   }
 </script>
 
@@ -51,7 +52,7 @@
     </button>
     <div class="titles">
       <h1>Routines</h1>
-      <p class="note">Bots run these on their own, on a schedule. Results land in each routine’s chat.</p>
+      <p class="note">Bots run these on their own: on a schedule, when an email arrives or when a webhook is called. Results land in each routine’s chat.</p>
     </div>
     <button class="btn primary" onclick={() => routines.startNew(routines.botFilter)}>
       <Icon name="plus" size={15} /> New routine
@@ -74,7 +75,7 @@
         {:else if shown.length === 0}
           <div class="empty">
             <Icon name="calendar" size={22} />
-            <p>No routines yet. Make one here, or ask a bot: “every weekday at 8, brief me on my day”.</p>
+            <p>No routines yet. Make one here, or ask a bot: “every weekday at 8, brief me on my day” or “when a recruiter emails me, draft a reply”.</p>
           </div>
         {/if}
         {#each shown as routine (routine.id)}
@@ -139,6 +140,7 @@
             </button>
           {/if}
         </div>
+        {#if selected.eventNote}<p class="event-note" role="status">{selected.eventNote}</p>{/if}
         <div class="tabs" role="tablist">
           <button role="tab" aria-selected={tab === "edit"} class:on={tab === "edit"} onclick={() => (tab = "edit")}>
             <Icon name="sliders" size={14} /> Settings
@@ -336,6 +338,17 @@
     align-items: center;
     gap: 12px;
     padding: 18px 24px 12px;
+  }
+
+  .event-note {
+    margin: 0 24px 10px;
+    padding: 9px 12px;
+    border-radius: var(--r-md);
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--warn);
   }
 
   .tabs {

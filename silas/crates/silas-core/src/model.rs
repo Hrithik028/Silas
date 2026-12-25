@@ -209,4 +209,7 @@ pub struct Routine {
     pub chat_id: Option<String>,
     #[serde(default)]
     pub autonomy_override: Option<Autonomy>,
+    /// What starts it besides its schedule.
+    #[serde(default)]
+    pub triggers: crate::triggers::Triggers,
 }

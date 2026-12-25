@@ -27,7 +27,7 @@ export function defaultSchedule(): RoutineSchedule {
 }
 
 export function blankDraft(botId: string): RoutineDraft {
-  return { id: "", name: "", prompt: "", botId, schedule: defaultSchedule(), enabled: true, autonomyOverride: null };
+  return { id: "", name: "", prompt: "", botId, schedule: defaultSchedule(), triggers: { email: null, webhook: false }, enabled: true, autonomyOverride: null };
 }
 
 export function draftOf(routine: RoutineView): RoutineDraft {
@@ -36,7 +36,8 @@ export function draftOf(routine: RoutineView): RoutineDraft {
     name: routine.name,
     prompt: routine.prompt,
     botId: routine.botId ?? "",
-    schedule: routine.schedule ?? defaultSchedule(),
+    schedule: routine.schedule ?? (routine.triggers.email || routine.triggers.webhook ? null : defaultSchedule()),
+    triggers: { ...routine.triggers },
     enabled: routine.enabled,
     autonomyOverride: routine.autonomyOverride,
   };
@@ -56,6 +57,14 @@ export function whenLabel(at: number | null, now = Date.now()): string {
   if (days === -1) return `Yesterday ${time}`;
   if (Math.abs(days) < 7) return `${date.toLocaleDateString([], { weekday: "short" })} ${time}`;
   return `${date.toLocaleDateString([], { day: "numeric", month: "short" })} ${time}`;
+}
+
+/** What a turned-on routine does next: its next run, or what it waits for. */
+export function nextLabel(routine: RoutineView, now = Date.now()): string {
+  if (routine.waitingEvents > 0) return `${routine.waitingEvents} waiting`;
+  if (routine.nextRunAt !== null) return whenLabel(routine.nextRunAt, now);
+  if (routine.triggers.email) return "Watching email";
+  return routine.triggers.webhook ? "Listening" : whenLabel(null);
 }
 
 function startOfDay(date: Date): number {

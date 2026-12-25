@@ -137,6 +137,7 @@ const workspace: Workspace = {
   filesFolder: "",
 };
 
+const background = { keepRunning: true, startWithComputer: false };
 let profile = params.has("onboarding") ? null : { displayName: "Avery" };
 const keys = new Map<ProviderId, "saved" | "session">([["anthropic", "saved"], ["open_ai", "saved"], ["open_router", "session"]]);
 const vault: VaultLogin[] = [
@@ -528,7 +529,8 @@ function redirected(c: Chat, said = ""): boolean {
 /** A bot turn that uses safe tools on its own and asks before a change, like the agent loop does. */
 function agentTurn(c: Chat, text: string) {
   const botId = c.botId!;
-  const routine = /routine|every|weekly/i.test(text);
+  const mail = /emails me|email arrives/i.test(text);
+  const routine = mail || /routine|every|weekly/i.test(text);
   void emit("reply:delta", { chatId: c.id, botId, text: "" });
   const steps: [string, Record<string, unknown>, string][] = [
     ["memory_search", { query: "launch plan" }, "Beta launch: The beta ships on Friday the 19th. Quill owns the announcement, Echo the calendar."],
@@ -549,7 +551,14 @@ function agentTurn(c: Chat, text: string) {
   const call = appStep ?? (routine
     ? {
         tool: "save_routine",
-        arguments: {
+        arguments: mail
+          ? {
+              name: "Recruiter replies",
+              prompt: "Read the email, look up the role, and save a friendly reply in the person’s Gmail drafts. Say what to check before sending.",
+              schedule: "when a recruiter emails me",
+              email: { words: "recruiter, job opportunity, interview" },
+            }
+          : {
           name: "Friday launch review",
           prompt: "Every Friday at 4 pm, review what shipped this week, what slipped and why, and draft next week’s top three priorities using the Launch checklist skill.",
           schedule: "Fridays 16:00",
@@ -589,7 +598,7 @@ function agentTurn(c: Chat, text: string) {
           } else if (call.tool === "run_command") {
             preview = "Exit code 0.\n12 invoices, total 4,310.50";
           } else {
-            workspace.routines.push({ id: id("r"), name: String(call.arguments.name), prompt: String(call.arguments.prompt), botId, schedule: { suggested: call.arguments.schedule }, wasEnabled: false, createdHere: true });
+            workspace.routines.push({ id: id("r"), name: String(call.arguments.name), prompt: String(call.arguments.prompt), botId, schedule: { suggested: call.arguments.schedule, email: (call.arguments as { email?: unknown }).email }, wasEnabled: false, createdHere: true });
             preview = `Saved the routine “${call.arguments.name}”.`;
           }
           tool(c.id, botId, { id: callId, name: call.tool, phase: "finished", ok: true, preview });
@@ -710,7 +719,7 @@ function answer(c: Chat, text: string) {
   const provider = workspace.bots.find((b) => b.id === c.botId)?.connection.provider;
   const toolBot = provider && status(provider).tools;
   if (toolBot && /apply|browse|job page/i.test(text)) return browserTurn(c, text);
-  if (toolBot && /rename|routine|plan|remember|command|script|excel/i.test(text)) return agentTurn(c, text);
+  if (toolBot && /rename|routine|plan|remember|command|script|excel|emails me/i.test(text)) return agentTurn(c, text);
   const wantsAction = /legacy/i.test(text);
   const wantsLinkedIn = /linkedin/i.test(text);
   const said = wantsLinkedIn ? "I'll open LinkedIn Jobs for you." : wantsAction ? "Sure — I can rename this chat. Approve the change below." : STREAM_REPLY;
@@ -1142,6 +1151,12 @@ mockIPC(
         return { ok: true, message: "Google connected as avery@example.com for Gmail, Drive, Docs, Sheets and Calendar." };
       case "jobs_scan":
         return { ok: true, message: "Found 12 new roles across 31 boards." };
+      case "background_get":
+        return { ...background };
+      case "background_set":
+        if (args.keepRunning !== null) background.keepRunning = args.keepRunning;
+        if (args.startWithComputer !== null) background.startWithComputer = args.startWithComputer;
+        return { ...background };
       case "routines_list":
       case "routine_save":
       case "routine_delete":
@@ -1149,6 +1164,9 @@ mockIPC(
       case "routine_run_now":
       case "routine_runs":
       case "routine_approvals":
+      case "routine_when_preview":
+      case "routine_webhook":
+      case "routine_webhook_key":
       case "schedule_preview":
         return routinesMock(cmd, args, workspace);
       case "routine_save_approve": {

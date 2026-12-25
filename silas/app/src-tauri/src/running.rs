@@ -28,6 +28,10 @@ impl Replies {
         true
     }
 
+    pub fn is_running(&self, chat_id: &str) -> bool {
+        lock(&self.0).get(chat_id).is_some_and(|reply| !reply.handle.is_finished())
+    }
+
     /// Leaves a message for the running reply; false when no reply is running.
     pub fn queue(&self, chat_id: &str, message: &Message) -> bool {
         match lock(&self.0).get_mut(chat_id).filter(|reply| !reply.handle.is_finished()) {

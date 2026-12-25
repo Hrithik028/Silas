@@ -1,10 +1,9 @@
 <script lang="ts">
   import { api, errorText } from "../../lib/api";
-  import { routines } from "../../lib/routines.svelte";
+  import { fullTime, routines, whenLabel } from "../../lib/routines.svelte";
   import { app } from "../../lib/state.svelte";
-  import type { ApprovalRequest, SchedulePreview } from "../../lib/types";
+  import type { ApprovalRequest, EmailFilter, WhenPreview } from "../../lib/types";
   import Icon from "../Icon.svelte";
-  import SchedulePreviewBox from "./SchedulePreviewBox.svelte";
 
   let { request }: { request: ApprovalRequest } = $props();
 
@@ -16,23 +15,21 @@
   const prompt = $derived(text("prompt"));
   const words = $derived(text("schedule"));
 
-  let preview = $state<SchedulePreview | null>(null);
+  let preview = $state<WhenPreview | null>(null);
   let busy = $state(false);
   let failure = $state("");
 
+  const nothing: WhenPreview = { summary: "", triggers: { email: null, webhook: false }, next: [], error: null, runs: false };
+
   $effect(() => {
-    const said = words;
-    if (!said) {
-      preview = { schedule: null, summary: "", next: [], error: "No schedule given. Save it paused and set one in Routines." };
-      return;
-    }
+    const email = request.arguments.email;
     api
-      .schedulePreview(said, null)
+      .routineWhenPreview(words || null, email && typeof email === "object" ? (email as Partial<EmailFilter>) : null, request.arguments.webhook === true)
       .then((result) => (preview = result))
-      .catch((error) => (preview = { schedule: null, summary: "", next: [], error: errorText(error) }));
+      .catch((error) => (preview = { ...nothing, error: errorText(error) }));
   });
 
-  const canEnable = $derived(!!preview && !preview.error && preview.next.length > 0);
+  const events = $derived(!!preview && (!!preview.triggers.email || preview.triggers.webhook));
 
   function done() {
     app.approvals[request.chatId] = (app.approvals[request.chatId] ?? []).filter((r) => r.requestId !== request.requestId);
@@ -70,12 +67,26 @@
     <p class="prompt selectable">{prompt}</p>
   {/if}
   {#if words}<p class="said">“{words}”</p>{/if}
-  <SchedulePreviewBox {preview} pending={!preview} compact />
+  <div class="when" class:bad={!!preview?.error && !preview.runs} aria-live="polite">
+    <span class="eyebrow">What starts it</span>
+    {#if !preview}
+      <p>Reading…</p>
+    {:else}
+      {#if preview.summary}<p class="summary"><Icon name={preview.triggers.email ? "mail" : preview.triggers.webhook ? "plug" : "calendar"} size={14} /> {preview.summary}</p>{/if}
+      {#if preview.error}<p>{preview.error}</p>{/if}
+      {#if preview.next.length}
+        <p class="note">Next: {#each preview.next as at, i (at)}<span title={fullTime(at)}>{i ? ", " : ""}{whenLabel(at)}</span>{/each}</p>
+      {/if}
+      {#if preview.triggers.email}<p class="note">Silas checks Gmail every 2 minutes. Only email that arrives after you turn it on counts.</p>{/if}
+      {#if preview.triggers.webhook}<p class="note">You make its private address and key in Routines.</p>{/if}
+      {#if events}<p class="note">It always asks you before risky steps, because anyone could have written what starts it.</p>{/if}
+    {/if}
+  </div>
   {#if failure}<p class="note warn-text">{failure}</p>{/if}
   <footer>
     <button class="btn small ghost" disabled={busy} onclick={decline}>Decline</button>
     <button class="btn small" disabled={busy} onclick={() => save(false)}>Save paused</button>
-    <button class="btn small primary" disabled={busy || !canEnable} onclick={() => save(true)}>
+    <button class="btn small primary" disabled={busy || !preview?.runs} onclick={() => save(true)}>
       <Icon name="check" size={13} stroke={2.6} /> Enable
     </button>
   </footer>
@@ -135,6 +146,40 @@
     font-size: 12.5px;
     color: var(--muted);
     font-style: italic;
+  }
+
+  .when {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    border-radius: var(--r-md);
+    border: 1px solid var(--accent-hairline);
+    background: var(--accent-soft);
+    font-size: 13px;
+  }
+
+  .when.bad {
+    border-color: var(--danger-line);
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+
+  .when p {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .summary {
+    display: flex;
+    gap: 8px;
+    font-weight: 600;
+  }
+
+  .summary :global(svg) {
+    flex: none;
+    margin-top: 3px;
+    color: var(--accent);
   }
 
   footer {

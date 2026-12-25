@@ -5,7 +5,9 @@
   import { onMount } from "svelte";
   import { api, errorText } from "../../lib/api";
   import { pickFolder } from "../../lib/links";
-  import type { AppSettings } from "../../lib/types";
+  import { isMac } from "../../lib/platform";
+  import { remote } from "../../lib/remote";
+  import type { AppSettings, BackgroundSettings } from "../../lib/types";
 
   const themes: { id: ThemeChoice; label: string }[] = [
     { id: "system", label: "System" },
@@ -18,7 +20,21 @@
   let savingName = $state(false);
   let nameNote = $state<{ text: string; ok: boolean } | null>(null);
 
+  let background = $state<BackgroundSettings | null>(null);
+  const windows = navigator.userAgent.includes("Windows");
+  const tray = isMac ? "menu bar" : "system tray";
+
+  async function setBackground(change: Partial<BackgroundSettings>) {
+    try {
+      background = await api.backgroundSet(change);
+    } catch (error) {
+      app.toast(errorText(error), "warn");
+      background = await api.backgroundGet().catch(() => null);
+    }
+  }
+
   onMount(async () => {
+    if (!remote.active) api.backgroundGet().then((now) => (background = now)).catch((error) => app.toast(errorText(error), "warn"));
     try {
       userName = savedName = await api.userNameGet();
     } catch (error) {
@@ -95,6 +111,25 @@
     </div>
   {/if}
 </section>
+
+{#if background}
+  <section class="panel">
+    <label class="toggle">
+      <span>
+        <strong>Keep running when I close the window</strong>
+        <small>Silas stays in the {tray}{windows ? ", near the clock," : ""} so routines go on. To close it fully, right-click its icon and choose Quit.</small>
+      </span>
+      <input type="checkbox" class="switch" checked={background.keepRunning} onchange={(e) => setBackground({ keepRunning: e.currentTarget.checked })} />
+    </label>
+    <label class="toggle">
+      <span>
+        <strong>{windows ? "Start Silas when Windows starts" : "Start Silas when this computer starts"}</strong>
+        <small>It starts quietly in the {tray}, without opening the window.</small>
+      </span>
+      <input type="checkbox" class="switch" checked={background.startWithComputer} onchange={(e) => setBackground({ startWithComputer: e.currentTarget.checked })} />
+    </label>
+  </section>
+{/if}
 
 <section class="panel">
   <div class="toggle">

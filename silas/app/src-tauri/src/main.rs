@@ -3,6 +3,7 @@
 mod approval;
 mod apps;
 mod attachments;
+mod background;
 mod browser;
 mod commands;
 mod connections;
@@ -20,8 +21,6 @@ mod routines;
 mod sandbox;
 mod running;
 mod updates;
-
-use tauri::Manager;
 
 use commands::{browser as pane, chats, connectors, knowledge, providers, replies, vault, workspace};
 
@@ -117,6 +116,9 @@ fn main() {
         commands::routines::routine_run_now,
         commands::routines::routine_runs,
         commands::routines::schedule_preview,
+        commands::routines::routine_when_preview,
+        commands::routines::routine_webhook,
+        commands::routines::routine_webhook_key,
         commands::routines::routine_approvals,
         commands::routines::routine_save_approve,
         commands::updates::update_status,
@@ -131,12 +133,16 @@ fn main() {
         apps::apps_status,
         apps::apps_bot_set,
         apps::apps_forget,
+        background::background_get,
+        background::background_set,
         remote::remote_status,
         remote::remote_set_enabled,
         remote::remote_new_code,
         remote::remote_forget,
     ]);
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(background::second_launch))
+        .plugin(background::autostart())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
@@ -146,23 +152,10 @@ fn main() {
         .manage(remote::Remote::new())
         .setup(|app| {
             remote::setup(app.handle());
+            background::setup(app.handle());
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if window.label() != MAIN_WEBVIEW {
-                return;
-            }
-            match event {
-                #[cfg(target_os = "macos")]
-                tauri::WindowEvent::CloseRequested { api, .. } => {
-                    api.prevent_close();
-                    let _ = window.app_handle().hide();
-                }
-                // The banner of a bot that uses an app is a window too, and must not keep Silas alive.
-                tauri::WindowEvent::Destroyed => window.app_handle().exit(0),
-                _ => {}
-            }
-        })
+        .on_window_event(background::on_window_event)
         .invoke_handler(move |invoke| {
             // Security invariant: bots' browser webviews load web pages and must never reach app commands.
             if invoke.message.webview_ref().label() != MAIN_WEBVIEW {
@@ -171,6 +164,7 @@ fn main() {
             }
             commands(invoke)
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Silas");
+        .build(tauri::generate_context!())
+        .expect("error while starting Silas")
+        .run(background::on_run_event);
 }

@@ -141,7 +141,7 @@ impl CommandTools {
     }
 }
 
-fn specs() -> Vec<ToolSpec> {
+pub fn specs() -> Vec<ToolSpec> {
     let id = json!({ "id": { "type": "string", "description": "The id run_command returned." } });
     vec![
         spec(

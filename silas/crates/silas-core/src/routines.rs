@@ -1495,6 +1495,9 @@ pub struct RoutineRun {
     pub summary: String,
     #[serde(default)]
     pub chat_message_id: Option<String>,
+    /// How many outside events started it; 0 for a run on schedule or by hand.
+    #[serde(default)]
+    pub event_count: u32,
 }
 
 pub(crate) const UPGRADE_TO_V4: &str = "
@@ -1541,7 +1544,7 @@ pub(crate) fn upgrade_legacy_schedules(transaction: &Transaction<'_>) -> Result<
 
 const ROUTINE_COLUMNS: &str = "id, name, prompt, bot_id, schedule, was_enabled, created_here,
     enabled, schedule_v2, next_run_at, last_run_at, consecutive_failures, paused_reason, chat_id,
-    autonomy_override";
+    autonomy_override, triggers";
 
 fn read_routine(row: &Row<'_>) -> Result<Routine> {
     let schedule: String = row.get(4)?;
@@ -1570,6 +1573,7 @@ fn read_routine(row: &Row<'_>) -> Result<Routine> {
             .map(|text| serde_json::from_value::<Autonomy>(Value::String(text)))
             .transpose()
             .context("Read stored routine autonomy")?,
+        triggers: serde_json::from_str(&row.get::<_, String>(15)?).context("Read stored routine triggers")?,
     })
 }
 
@@ -1605,7 +1609,7 @@ fn insert_routine(connection: &Connection, position: i64, routine: &Routine) -> 
         .execute(
             &format!(
                 "INSERT INTO routines (position, {ROUTINE_COLUMNS})
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)"
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)"
             ),
             params![
                 position,
@@ -1628,6 +1632,7 @@ fn insert_routine(connection: &Connection, position: i64, routine: &Routine) -> 
                 routine.paused_reason,
                 routine.chat_id,
                 autonomy,
+                serde_json::to_string(&routine.triggers)?,
             ],
         )
         .with_context(|| format!("Save routine {}", routine.id))?;
@@ -1680,7 +1685,9 @@ pub(crate) fn write_routines(transaction: &Transaction<'_>, routines: &[Routine]
     for (position, routine) in routines.iter().enumerate() {
         let merged = merge_routine(stored.get(&routine.id), routine, now);
         insert_routine(transaction, position as i64, &merged)?;
+        crate::triggers::follow_change(transaction, stored.get(&routine.id), &merged, now)?;
     }
+    crate::triggers::forget_removed(transaction)?;
     transaction.execute(
         "DELETE FROM routine_runs WHERE routine_id NOT IN (SELECT id FROM routines)",
         [],
@@ -1698,11 +1705,12 @@ fn read_run(row: &Row<'_>) -> Result<RoutineRun> {
         status: RunStatus::from_text(&status)?,
         summary: row.get(4)?,
         chat_message_id: row.get(6)?,
+        event_count: row.get(7)?,
     })
 }
 
 const RUN_COLUMNS: &str =
-    "id, routine_id, started_at, finished_at, summary, status, chat_message_id";
+    "id, routine_id, started_at, finished_at, summary, status, chat_message_id, event_count";
 
 fn get_run(connection: &Connection, id: &str) -> Result<Option<RoutineRun>> {
     connection
@@ -1713,6 +1721,32 @@ fn get_run(connection: &Connection, id: &str) -> Result<Option<RoutineRun>> {
         )
         .optional()?
         .transpose()
+}
+
+/// Records a run as `running` and sets the routine's `last_run_at`.
+pub(crate) fn insert_run(transaction: &Transaction<'_>, routine_id: &str, started_at: i64, event_count: u32) -> Result<RoutineRun> {
+    let run = RoutineRun {
+        id: Uuid::new_v4().to_string(),
+        routine_id: routine_id.to_owned(),
+        started_at,
+        event_count,
+        ..RoutineRun::default()
+    };
+    transaction.execute(
+        "UPDATE routines SET last_run_at = ?1 WHERE id = ?2",
+        params![started_at, routine_id],
+    )?;
+    transaction.execute(
+        "INSERT INTO routine_runs (id, routine_id, started_at, finished_at, summary, status, chat_message_id, event_count)
+         VALUES (?1, ?2, ?3, NULL, '', ?4, NULL, ?5)",
+        params![run.id, run.routine_id, run.started_at, run.status.as_str(), run.event_count],
+    )?;
+    transaction.execute(
+        "DELETE FROM routine_runs WHERE routine_id = ?1 AND seq NOT IN
+           (SELECT seq FROM routine_runs WHERE routine_id = ?1 ORDER BY seq DESC LIMIT ?2)",
+        params![routine_id, RUNS_KEPT_PER_ROUTINE as i64],
+    )?;
+    Ok(run)
 }
 
 impl Store {
@@ -1739,6 +1773,7 @@ impl Store {
         if let Some(schedule) = &routine.schedule_v2 {
             schedule.validate()?;
         }
+        routine.triggers.validate()?;
         let mut routine = routine.clone();
         if routine.id.trim().is_empty() {
             routine.id = Uuid::new_v4().to_string();
@@ -1766,6 +1801,7 @@ impl Store {
         let merged = merge_routine(stored.as_ref(), &routine, now_ms);
         transaction.execute("DELETE FROM routines WHERE id = ?1", [&routine.id])?;
         insert_routine(&transaction, position, &merged)?;
+        crate::triggers::follow_change(&transaction, stored.as_ref(), &merged, now_ms)?;
         transaction.commit()?;
         Ok(merged)
     }
@@ -1776,6 +1812,7 @@ impl Store {
         let transaction = connection.transaction()?;
         let existed = transaction.execute("DELETE FROM routines WHERE id = ?1", [id])? > 0;
         transaction.execute("DELETE FROM routine_runs WHERE routine_id = ?1", [id])?;
+        crate::triggers::forget_removed(&transaction)?;
         transaction.commit()?;
         Ok(existed)
     }
@@ -1823,26 +1860,8 @@ impl Store {
         } else {
             None
         };
-        transaction.execute(
-            "UPDATE routines SET last_run_at = ?1, next_run_at = ?2 WHERE id = ?3",
-            params![started_at, next, routine_id],
-        )?;
-        let run = RoutineRun {
-            id: Uuid::new_v4().to_string(),
-            routine_id: routine_id.to_owned(),
-            started_at,
-            ..RoutineRun::default()
-        };
-        transaction.execute(
-            "INSERT INTO routine_runs (id, routine_id, started_at, finished_at, summary, status, chat_message_id)
-             VALUES (?1, ?2, ?3, NULL, '', ?4, NULL)",
-            params![run.id, run.routine_id, run.started_at, run.status.as_str()],
-        )?;
-        transaction.execute(
-            "DELETE FROM routine_runs WHERE routine_id = ?1 AND seq NOT IN
-               (SELECT seq FROM routine_runs WHERE routine_id = ?1 ORDER BY seq DESC LIMIT ?2)",
-            params![routine_id, RUNS_KEPT_PER_ROUTINE as i64],
-        )?;
+        transaction.execute("UPDATE routines SET next_run_at = ?1 WHERE id = ?2", params![next, routine_id])?;
+        let run = insert_run(&transaction, routine_id, started_at, 0)?;
         transaction.commit()?;
         Ok(run)
     }
@@ -1891,19 +1910,27 @@ impl Store {
             }
             RunStatus::Skipped | RunStatus::Running => {}
         }
+        if status != RunStatus::NeedsApproval {
+            crate::triggers::forget_contents(&transaction, run_id)?;
+        }
         let finished = get_run(&transaction, run_id)?.context("The finished run vanished")?;
         transaction.commit()?;
         Ok(finished)
     }
 
-    /// Marks runs still `running` (the app closed during them) as failed, without counting them
-    /// towards an automatic pause. Returns how many there were.
+    /// Marks runs still `running` or waiting for an approval (the app closed during them) as failed,
+    /// without counting them towards an automatic pause. Returns how many there were.
     pub fn runs_close_interrupted(&self, finished_at: i64, summary: &str) -> Result<usize> {
-        Ok(self.lock()?.execute(
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction()?;
+        crate::triggers::retry_interrupted(&transaction)?;
+        let closed = transaction.execute(
             "UPDATE routine_runs SET status = 'failed', finished_at = ?1, summary = ?2
-             WHERE status = 'running'",
+             WHERE status IN ('running', 'needs_approval')",
             params![finished_at, summary],
-        )?)
+        )?;
+        transaction.commit()?;
+        Ok(closed)
     }
 
     /// A routine's newest runs first.
@@ -2951,7 +2978,8 @@ mod tests {
             store
                 .lock()?
                 .query_row("SELECT version FROM schema_version", [], |row| row.get(0))?;
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
+        assert!(store.routines_list()?.iter().all(|routine| !routine.triggers.any()));
         let routines = store.routines_list()?;
         assert_eq!(routines.len(), 4);
         assert_eq!(routines[0].name, "Morning review");

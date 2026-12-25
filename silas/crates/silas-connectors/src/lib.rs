@@ -18,4 +18,5 @@ pub mod builtin;
 pub mod catalog;
 pub mod framework;
 pub mod mail;
+pub mod mail_watch;
 pub mod mcp;

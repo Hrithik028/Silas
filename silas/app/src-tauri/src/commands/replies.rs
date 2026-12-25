@@ -21,6 +21,7 @@ use crate::attachments;
 use crate::dto::{message_view, AttachmentView, MessageView, ProposedAction, ReplyDelta, ReplyDone, ReplyError, ReplyPickedUp, ToolEvent, WorkspaceView};
 use crate::documents::FileTools;
 use crate::host::{AppToolHost, ApplicationBrowser};
+use crate::routines::Proposal;
 use crate::running::ChatInbox;
 use crate::prompt::{system_prompt, SkillAccess};
 use crate::tool_lessons::with_note;
@@ -584,7 +585,7 @@ pub fn apply_action(state: &AppState, chat_id: &str, bot_id: &str, action: Actio
             let before = ws.routines.clone();
             ws.routines.push(Routine {
                 id: new_id(),
-                ..crate::routines::from_tool(bot_id, name.clone(), prompt, schedule.as_deref(), false, crate::state::now_ms())
+                ..crate::routines::from_tool(bot_id, Proposal { name: name.clone(), prompt, words: schedule, ..Proposal::default() }, false, crate::state::now_ms())
             });
             if let Err(error) = state.store.save(&ws) {
                 ws.routines = before;

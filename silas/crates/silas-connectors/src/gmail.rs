@@ -284,13 +284,23 @@ async fn exchange(endpoints: &Endpoints, params: &[(&str, &str)]) -> Result<Valu
     Err(refused(status, &body))
 }
 
+/// The saved Google sign-in was revoked or ran out.
+#[derive(Debug)]
+pub struct SignedOut;
+
+impl std::fmt::Display for SignedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Google signed Silas out, so the saved sign-in no longer works. In Settings > Connectors, open Google and choose Connect with Google again.")
+    }
+}
+
+impl std::error::Error for SignedOut {}
+
 /// Google answers `invalid_grant` when the saved sign-in was revoked or ran out; an OAuth app left
 /// in Testing has its refresh tokens expire after 7 days.
 fn refused(status: u16, body: &Value) -> anyhow::Error {
     if body.get("error").and_then(Value::as_str) == Some("invalid_grant") {
-        return anyhow!(
-            "Google signed Silas out, so the saved sign-in no longer works. In Settings > Connectors, open Google and choose Connect with Google again."
-        );
+        return SignedOut.into();
     }
     let code = body.get("error").and_then(Value::as_str).unwrap_or("");
     let detail = body.get("error_description").and_then(Value::as_str).unwrap_or("");

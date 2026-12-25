@@ -33,6 +33,12 @@ pub struct LocalSettings {
     pub app_bots: Vec<String>,
     /// The apps the person allowed, each for one bot.
     pub allowed_apps: Vec<AllowedApp>,
+    /// Closing the window leaves Silas running in the system tray.
+    pub keep_running: bool,
+    /// The person was told once that Silas is still running after its window closed.
+    pub tray_notice_shown: bool,
+    /// The port on this computer that webhook routines listen on.
+    pub hook_port: u16,
 }
 
 impl Default for LocalSettings {
@@ -46,6 +52,9 @@ impl Default for LocalSettings {
             command_bots: Vec::new(),
             app_bots: Vec::new(),
             allowed_apps: Vec::new(),
+            keep_running: true,
+            tray_notice_shown: false,
+            hook_port: crate::routines::hooks::DEFAULT_PORT,
         }
     }
 }
@@ -83,6 +92,9 @@ mod tests {
             command_bots: vec!["tally".into()],
             app_bots: vec!["tally".into()],
             allowed_apps: vec![AllowedApp { bot_id: "tally".into(), name: "Excel".into(), exe: "C:/Office/excel.exe".into() }],
+            keep_running: false,
+            tray_notice_shown: true,
+            hook_port: 9000,
         };
         changed.save(dir.path()).unwrap();
         assert_eq!(LocalSettings::load(dir.path()), changed);

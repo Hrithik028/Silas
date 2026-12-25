@@ -1,5 +1,5 @@
 import { emit } from "@tauri-apps/api/event";
-import type { RoutineDraft, RoutineRun, RoutineSchedule, RoutineView, SchedulePreview, Weekday, Workspace } from "../lib/types";
+import type { EmailFilter, RoutineDraft, RoutineRun, RoutineSchedule, RoutineTriggers, RoutineView, SchedulePreview, Weekday, WhenPreview, Workspace } from "../lib/types";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -142,22 +142,60 @@ function preview(text: string | null, schedule: RoutineSchedule | null): Schedul
 }
 
 const now = Date.now();
+const HOOK_PORT = 8741;
+const hookKeys = new Set<string>();
 
-function view(partial: Partial<RoutineView> & Pick<RoutineView, "id" | "name" | "prompt" | "botId">, schedule: RoutineSchedule): RoutineView {
+const blankFilter: EmailFilter = { from: "", subject: "", words: "", label: "" };
+
+function anyOf(field: string): string {
+  return field.split(",").map((t) => t.trim()).filter(Boolean).map((t) => `“${t}”`).join(" or ");
+}
+
+function describeTriggers(triggers: RoutineTriggers): string[] {
+  const out: string[] = [];
+  if (triggers.email) {
+    const { from, subject, words, label } = triggers.email;
+    const parts = [from && `from ${anyOf(from)}`, subject && `with ${anyOf(subject)} in the subject`, words && `containing ${anyOf(words)}`, label && `labelled ${anyOf(label)}`].filter(Boolean);
+    out.push(parts.length ? `When an email arrives ${parts.join(", ")}` : "When any email arrives");
+  }
+  if (triggers.webhook) out.push("When its webhook is called");
+  return out;
+}
+
+function describeWhen(schedule: RoutineSchedule | null, triggers: RoutineTriggers): string {
+  return [...(schedule ? [describe(schedule)] : []), ...describeTriggers(triggers)].join(" · ") || "No schedule";
+}
+
+/** A small stand-in for `triggers::read_when`. */
+function when(text: string | null, email: Partial<EmailFilter> | null, webhook: boolean): WhenPreview {
+  const said = text?.trim() ?? "";
+  const triggers: RoutineTriggers = { email: email && { ...blankFilter, ...email }, webhook: webhook || /^when.*webhook/i.test(said) };
+  if (!triggers.email && !triggers.webhook && /^when.*mail/i.test(said)) triggers.email = { ...blankFilter, from: /(?:when )(?:an? )?(.+?) emails/i.exec(said)?.[1] ?? "" };
+  const event = !!triggers.email || triggers.webhook;
+  const schedule = said && !/^when/i.test(said) ? parse(said) : null;
+  const next = schedule ? nextTimes(schedule, Date.now()) : [];
+  return { summary: schedule || event ? describeWhen(schedule, triggers) : "", triggers, next, error: schedule || event ? null : "It doesn’t say when to run. Save it paused and choose in Routines.", runs: event || next.length > 0 };
+}
+
+function view(partial: Partial<RoutineView> & Pick<RoutineView, "id" | "name" | "prompt" | "botId">, schedule: RoutineSchedule | null): RoutineView {
   const enabled = partial.enabled ?? true;
+  const triggers = partial.triggers ?? { email: null, webhook: false };
   return {
     chatId: null,
     enabled,
     schedule,
-    scheduleText: describe(schedule),
-    nextRunAt: enabled ? (nextTimes(schedule, now, 1)[0] ?? null) : null,
+    scheduleText: describeWhen(schedule, triggers),
+    nextRunAt: enabled && schedule ? (nextTimes(schedule, now, 1)[0] ?? null) : null,
     lastRunAt: null,
     lastStatus: null,
     consecutiveFailures: 0,
     pausedReason: null,
     running: false,
     autonomyOverride: null,
+    waitingEvents: 0,
+    eventNote: null,
     ...partial,
+    triggers,
   };
 }
 
@@ -182,11 +220,20 @@ const list: RoutineView[] = [
     { id: "r-5", name: "Reading list digest", prompt: "Pick two articles from my reading list and summarise each in five bullet points.", botId: "bot-nova", enabled: false },
     { kind: "daily", times: ["08:00"], days: ["sat", "sun"] },
   ),
+  view(
+    { id: "r-6", name: "Recruiter replies", prompt: "Read the email, look up the role, and save a friendly reply in my Gmail drafts. Tell me what to check before I send it.", botId: "bot-rivet", chatId: "chat-rivet-1", lastRunAt: now - 26 * 60_000, lastStatus: "ok", triggers: { email: { ...blankFilter, words: "recruiter, job opportunity, interview", label: "Jobs" }, webhook: false } },
+    null,
+  ),
+  view(
+    { id: "r-7", name: "Build finished", prompt: "Say whether the build passed. If it failed, list the first error and the likely cause.", botId: "bot-nova", lastRunAt: now - 4 * HOUR, lastStatus: "ok", waitingEvents: 6, eventNote: `It ran 20 times in the last hour, the most Silas allows. What is waiting runs from 14:05.`, triggers: { email: null, webhook: true } },
+    null,
+  ),
 ];
+hookKeys.add("r-7");
 
-function run(routineId: string, ago: number, status: RoutineRun["status"], summary: string, took = 48, chatId: string | null = null): RoutineRun {
+function run(routineId: string, ago: number, status: RoutineRun["status"], summary: string, took = 48, chatId: string | null = null, eventCount = 0): RoutineRun {
   const startedAt = now - ago;
-  return { id: `run-${++seq}`, routineId, startedAt, finishedAt: status === "running" ? null : startedAt + took * 1000, status, summary, chatId, chatMessageId: null };
+  return { id: `run-${++seq}`, routineId, startedAt, finishedAt: status === "running" ? null : startedAt + took * 1000, status, summary, chatId, chatMessageId: null, eventCount };
 }
 
 const runs: Record<string, RoutineRun[]> = {
@@ -200,6 +247,10 @@ const runs: Record<string, RoutineRun[]> = {
   "r-2": [
     run("r-2", 70 * 60_000, "needs_approval", "Waiting for your approval: open_browser https://jobs.northwind.example/roles/senior-platform-engineer", 22, "chat-rivet-1"),
     run("r-2", 190 * 60_000, "ok", "Found 4 new roles; 2 match: Staff Platform Engineer at Lumen, Senior SRE at Harbor.", 64, "chat-rivet-1"),
+  ],
+  "r-6": [
+    run("r-6", 26 * 60_000, "ok", "Drafted a reply to Priya at Harbor about the Senior SRE role. Check the notice period before you send it.", 33, "chat-rivet-1", 1),
+    run("r-6", 9 * HOUR, "ok", "Three recruiters wrote overnight. Drafted replies to two; the third is a mass mailing, so I left it.", 71, "chat-rivet-1", 3),
   ],
   "r-3": [run("r-3", 3 * DAY, "ok", "Shipped: onboarding refresh, vault import. Slipped: rooms (blocked on review). Next week: rooms, release notes, beta invites.", 95, "chat-nova-1")],
   "r-4": [
@@ -218,10 +269,11 @@ function changed(routine: RoutineView) {
 function adoptToolRoutines(workspace: Workspace) {
   for (const saved of workspace.routines) {
     if (list.some((r) => r.id === saved.id) || !saved.createdHere) continue;
-    const said = (saved.schedule as { suggested?: string } | null)?.suggested ?? "";
-    const parsed = parse(said) ?? { kind: "daily", times: ["09:00"], days: [...WEEKDAYS] };
+    const said = saved.schedule as { suggested?: string; email?: Partial<EmailFilter> } | null;
+    const { triggers } = when(said?.suggested ?? null, said?.email ?? null, false);
+    const parsed = parse(said?.suggested ?? "") ?? (triggers.email ? null : { kind: "daily" as const, times: ["09:00"], days: [...WEEKDAYS] });
     const enabled = nextChoice;
-    list.push(view({ id: saved.id, name: saved.name, prompt: saved.prompt, botId: saved.botId, enabled }, parsed));
+    list.push(view({ id: saved.id, name: saved.name, prompt: saved.prompt, botId: saved.botId, enabled, triggers }, parsed));
   }
 }
 
@@ -241,14 +293,21 @@ export function routinesMock(cmd: string, args: Record<string, any>, workspace: 
       return (runs[args.routineId] ?? []).slice(0, args.limit);
     case "schedule_preview":
       return preview(args.text ?? null, args.schedule ?? null);
+    case "routine_when_preview":
+      return when(args.text ?? null, args.email ?? null, Boolean(args.webhook));
+    case "routine_webhook":
+      return { url: `http://127.0.0.1:${HOOK_PORT}/hook/${args.id}`, hasKey: hookKeys.has(args.id), key: null };
+    case "routine_webhook_key":
+      hookKeys.add(args.id);
+      return { url: `http://127.0.0.1:${HOOK_PORT}/hook/${args.id}`, hasKey: true, key: "mock-key-7c1f0e5ab2d94c6f8e3a51d07b9264fe" };
     case "routine_approvals":
       return [];
     case "routine_save": {
       const draft = args.draft as RoutineDraft;
-      const checked = preview(null, draft.schedule);
-      if (checked.error) throw checked.error;
+      const checked = draft.schedule && preview(null, draft.schedule);
+      if (checked?.error) throw checked.error;
       const existing = list.find((r) => r.id === draft.id);
-      const next = view({ ...existing, id: existing?.id ?? `r-${++seq + 100}`, name: draft.name, prompt: draft.prompt, botId: draft.botId, enabled: draft.enabled, autonomyOverride: draft.autonomyOverride, pausedReason: draft.enabled ? null : (existing?.pausedReason ?? null) }, draft.schedule);
+      const next = view({ ...existing, id: existing?.id ?? `r-${++seq + 100}`, name: draft.name, prompt: draft.prompt, botId: draft.botId, enabled: draft.enabled, autonomyOverride: draft.autonomyOverride, triggers: draft.triggers, eventNote: null, waitingEvents: 0, pausedReason: draft.enabled ? null : (existing?.pausedReason ?? null) }, draft.schedule);
       if (existing) list[list.indexOf(existing)] = next;
       else list.push(next);
       return next;

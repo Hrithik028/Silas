@@ -11,6 +11,7 @@ use silas_connectors::framework::ConnectorHub;
 use silas_core::memory::MemoryNote;
 use silas_core::model::Bot;
 use silas_core::skills::{self, Skill};
+use silas_core::triggers::Triggers;
 use tauri::{AppHandle, Emitter};
 
 use crate::apps::{self, AppTools};
@@ -20,6 +21,7 @@ use crate::attachments;
 use crate::commands::replies::apply_action;
 use crate::documents::FileTools;
 use crate::dto::BrowserEvent;
+use crate::routines::Proposal;
 use crate::sandbox::{self, CommandTools};
 use crate::state::AppState;
 use crate::vault_gate::VaultGate;
@@ -89,9 +91,25 @@ pub fn tool_specs(app_actions: bool, application: ApplicationBrowser) -> Vec<Too
         spec("rename_chat", "Rename the current chat.", Risk::Risky, json!({ "title": text("The new title.") }), &["title"]),
         spec(
             "save_routine",
-            "Save a routine that runs on a schedule. The person sees when it would run and chooses to turn it on or save it paused.",
+            "Save a routine that runs on a schedule, when an email arrives or when a webhook is called. The person sees what would start it and chooses to turn it on or save it paused.",
             Risk::Risky,
-            json!({ "name": text("Short name."), "prompt": text("What to do each time it runs."), "schedule": text("When it should run, in plain words.") }),
+            json!({
+                "name": text("Short name."),
+                "prompt": text("What to do each time it runs. For an email or webhook the run is given its contents, so say what to do with them."),
+                "schedule": text("When it should run, in plain words, such as \"every weekday at 8\". Leave out for a routine only an email or webhook starts."),
+                "email": {
+                    "type": "object",
+                    "description": "Start it when a new email arrives in the person's Gmail that matches every field given; {} means any email. In from, subject and words, commas separate alternatives, any one of which is enough. For \"when a recruiter emails me\" use words such as \"recruiter, job opportunity, interview\".",
+                    "properties": {
+                        "from": text("Sender names or addresses."),
+                        "subject": text("Words in the subject."),
+                        "words": text("Words anywhere in the email."),
+                        "label": text("One Gmail label's name.")
+                    },
+                    "additionalProperties": false
+                },
+                "webhook": { "type": "boolean", "description": "Start it when another program on this computer calls its private address." }
+            }),
             &["name", "prompt"],
         ),
         match application {
@@ -134,6 +152,12 @@ pub fn all_specs(app_actions: bool, application: ApplicationBrowser, browser: Op
 
 fn string_arg(arguments: &Value, key: &str) -> Option<String> {
     arguments.get(key).and_then(Value::as_str).map(str::trim).filter(|value| !value.is_empty()).map(str::to_owned)
+}
+
+/// The events a `save_routine` call names exactly.
+fn named_triggers(arguments: &Value) -> Result<Triggers> {
+    let named = |key: &str| arguments.get(key).cloned().unwrap_or_default();
+    serde_json::from_value(json!({ "email": named("email"), "webhook": named("webhook").as_bool().unwrap_or(false) })).context("\"email\" must be an object with from, subject, words or label.")
 }
 
 fn required(arguments: &Value, key: &str) -> Result<String> {
@@ -409,8 +433,8 @@ impl ToolHost for AppToolHost {
             "save_routine" => {
                 ensure!(self.app_actions(), "Chat and routine tools are turned off for this bot.");
                 let enable = self.state.routines.take_save_choice(&call.id);
-                let (name, prompt) = (required(arguments, "name")?, required(arguments, "prompt")?);
-                crate::routines::save_from_tool(&self.app, &self.state, &self.bot.id, name, prompt, string_arg(arguments, "schedule").as_deref(), enable)
+                let proposal = Proposal { name: required(arguments, "name")?, prompt: required(arguments, "prompt")?, words: string_arg(arguments, "schedule"), named: named_triggers(arguments)? };
+                crate::routines::save_from_tool(&self.app, &self.state, &self.bot.id, proposal, enable)
             }
             "open_browser" => self.open_browser(arguments).await,
             "browser_read_jobs" => {

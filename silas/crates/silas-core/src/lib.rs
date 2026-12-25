@@ -11,6 +11,7 @@ pub mod prompt_import;
 pub mod routines;
 pub mod skills;
 pub mod store;
+pub mod triggers;
 pub mod vault_access;
 
 pub use store::Store;

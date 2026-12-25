@@ -29,6 +29,7 @@
             <div class="top">
               <span class="pill {run.status}">{STATUS_LABEL[run.status]}</span>
               <time title={fullTime(run.startedAt)}>{whenLabel(run.startedAt)}</time>
+              {#if run.eventCount}<span class="took">· {run.eventCount === 1 ? "1 event" : `${run.eventCount} events`}</span>{/if}
               {#if duration(run)}<span class="took">· {duration(run)}</span>{/if}
               <span class="grow"></span>
               {#if run.chatId}

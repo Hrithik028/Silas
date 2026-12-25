@@ -74,12 +74,13 @@ pub async fn run(app: AppHandle) {
     if let Err(error) = state.store.runs_close_interrupted(clock.now_ms(), INTERRUPTED) {
         eprintln!("Could not close interrupted routine runs: {error:#}");
     }
+    tauri::async_runtime::spawn(super::events::run(app.clone(), state.clone()));
     loop {
         match take_due(&state.store, &state.routines, &clock) {
             Ok(due) => {
                 for item in due {
                     match item {
-                        Due::Start(routine, run) => super::start_run(app.clone(), state.clone(), *routine, run),
+                        Due::Start(routine, run) => super::start_run(app.clone(), state.clone(), *routine, run, Vec::new()),
                         Due::Skipped(run) => {
                             let _ = app.emit("routine:run", run_view(&run, None));
                         }

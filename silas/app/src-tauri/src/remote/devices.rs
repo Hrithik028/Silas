@@ -95,7 +95,7 @@ pub fn redeem(slot: &mut Option<Code>, typed: &str, now: i64) -> Result<(), Pair
     Err(PairError::Wrong)
 }
 
-fn constant_eq(a: &[u8], b: &[u8]) -> bool {
+pub fn constant_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
