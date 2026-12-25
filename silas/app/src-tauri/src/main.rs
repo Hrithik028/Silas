@@ -137,6 +137,13 @@ fn main() {
             remote::setup(app.handle());
             Ok(())
         })
+        .on_window_event(|_window, _event| {
+            #[cfg(target_os = "macos")]
+            if let (MAIN_WEBVIEW, tauri::WindowEvent::CloseRequested { api, .. }) = (_window.label(), _event) {
+                api.prevent_close();
+                let _ = tauri::Manager::app_handle(_window).hide();
+            }
+        })
         .invoke_handler(move |invoke| {
             // Security invariant: bots' browser webviews load web pages and must never reach app commands.
             if invoke.message.webview_ref().label() != MAIN_WEBVIEW {

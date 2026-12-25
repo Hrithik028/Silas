@@ -44,7 +44,8 @@ named `silas-v*`). After that you never need another installer: Silas updates it
 | Linux   | `Silas_<version>_amd64.AppImage` or `silas_<version>_amd64.deb` |
 
 The builds are not code-signed yet. On Windows, SmartScreen may ask you to choose "More info" then
-"Run anyway". On macOS, right-click the app and choose Open the first time. The AppImage needs
+"Run anyway". On macOS, the first open is blocked: choose Done, then
+**System Settings > Privacy & Security > Open Anyway**. The AppImage needs
 `chmod +x` before it runs; the Linux build needs WebKitGTK 4.1 (present on current Ubuntu, Fedora
 and Debian desktops).
 
@@ -61,7 +62,8 @@ Install downloads the release, checks its signature against the public key in `t
 installs it and restarts Silas. Nothing is downloaded until you press Install. The Updates tab
 shows a dot while an update is waiting.
 
-The in-app updater covers Windows and Linux. On macOS, install a new version from its `.dmg`.
+The in-app updater covers Windows, macOS and Linux. On macOS, move Silas to Applications first: it can't
+replace itself while it runs from the `.dmg`. A release without a macOS build isn't offered there.
 
 ## Connect Google
 

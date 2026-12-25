@@ -110,7 +110,7 @@ jobs:
             os: windows-latest
             args: ""
           - name: macOS universal
-            os: macos-latest
+            os: macos-15-intel
             args: "--target universal-apple-darwin"
           - name: Linux
             os: ubuntu-22.04
@@ -192,7 +192,7 @@ jobs:
             echo "::error::latest.json has no Windows build, so the release stays a draft."
             exit 1
           fi
-          for platform in linux-x86_64; do
+          for platform in linux-x86_64 darwin-aarch64 darwin-x86_64; do
             grep -qx "$platform" <<<"$platforms" || echo "::warning::No $platform build in this release."
           done
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F draft=false --jq .html_url

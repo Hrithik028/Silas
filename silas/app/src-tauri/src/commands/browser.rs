@@ -22,6 +22,7 @@ pub async fn browser_pane_bounds(
     y: f64,
     width: f64,
     height: f64,
+    page_height: f64,
     visible: bool,
 ) -> Res<()> {
     let state = shared.get()?;
@@ -31,7 +32,7 @@ pub async fn browser_pane_bounds(
             other.hide().await.map_err(text)?;
         }
     }
-    driver.place(PaneBounds { x, y, width, height, visible }).await.map_err(text)
+    driver.place(PaneBounds { x, y, width, height, page_height, visible }).await.map_err(text)
 }
 
 /// The jobs on the bot's open page as a message asking it to shortlist them; empty for none.

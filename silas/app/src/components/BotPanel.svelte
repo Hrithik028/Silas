@@ -2,6 +2,7 @@
   import { api, errorText } from "../lib/api";
   import { fileName, libraryCategory, LM_STUDIO_URL, localModelTags, localModelWarnings, PROVIDERS, providerKind, providerLabel, type LibraryCategory } from "../lib/format";
   import { pickFile } from "../lib/links";
+  import { isMac } from "../lib/platform";
   import { app, type PanelTab } from "../lib/state.svelte";
   import type { Autonomy, Bot, BrowserStatus, Chat, Connection, LocalModel } from "../lib/types";
   import BotAvatar from "./BotAvatar.svelte";
@@ -513,7 +514,7 @@
         <p class="note">No routines for this bot. Add one in the Routines tab, or ask the bot to save one.</p>
       {/each}
       <h4>Voice</h4>
-      <p class="note">Voice calls aren’t available yet. On Windows, press Windows + H in the message box to dictate.</p>
+      <p class="note">Voice calls aren’t available yet. {isMac ? "To dictate, click in the message box, then choose Edit > Start Dictation or press the microphone key." : "On Windows, press Windows + H in the message box to dictate."}</p>
     {/if}
   </div>
 </div>

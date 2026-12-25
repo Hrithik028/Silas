@@ -100,6 +100,19 @@ pub fn evaluate(webview: &Webview, script: String) -> Result<Answer> {
     Ok(receiver)
 }
 
+#[cfg(target_os = "macos")]
+pub async fn is_loading(webview: &Webview) -> Result<bool> {
+    use objc2_web_kit::WKWebView;
+
+    let (answer, receiver) = oneshot::channel();
+    webview.with_webview(move |platform| {
+        // SAFETY: as in `evaluate`: a live WKWebView, used on the main thread.
+        let loading = unsafe { (*platform.inner().cast::<WKWebView>()).isLoading() };
+        let _ = answer.send(loading);
+    })?;
+    Ok(receiver.await?)
+}
+
 #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 pub fn evaluate(_webview: &Webview, _script: String) -> Result<Answer> {
     anyhow::bail!("The built-in browser cannot run page scripts on this system yet. Turn on “Use external Chrome for applications” in Settings.")

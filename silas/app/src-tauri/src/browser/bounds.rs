@@ -8,6 +8,8 @@ pub struct PaneBounds {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+    /// The main webview's `innerHeight`.
+    pub page_height: f64,
     pub visible: bool,
 }
 
@@ -20,10 +22,18 @@ pub enum Placement {
 }
 
 impl PaneBounds {
+    /// macOS counts the title bar as part of the content area but lays the page out below it, so page
+    /// coordinates start this far down.
+    #[cfg(any(target_os = "macos", test))]
+    pub fn below_title_bar(self, room: Option<(f64, f64)>) -> Self {
+        let inset = room.map_or(0.0, |(_, height)| height - self.page_height);
+        if self.page_height > 0.0 && inset > 0.0 { Self { y: self.y + inset, ..self } } else { self }
+    }
+
     /// Clips the pane to the window (`room` is the content area's logical size, when known) and
     /// rounds it to whole pixels; a pane that is closed, degenerate or off screen is hidden.
     pub fn placement(&self, room: Option<(f64, f64)>) -> Placement {
-        let Self { x, y, width, height, visible } = *self;
+        let Self { x, y, width, height, visible, .. } = *self;
         if !visible || ![x, y, width, height].iter().all(|v| v.is_finite()) {
             return Placement::Hidden;
         }
@@ -44,7 +54,7 @@ mod tests {
     use super::*;
 
     fn pane(x: f64, y: f64, width: f64, height: f64) -> PaneBounds {
-        PaneBounds { x, y, width, height, visible: true }
+        PaneBounds { x, y, width, height, page_height: 0.0, visible: true }
     }
 
     #[test]
@@ -58,6 +68,17 @@ mod tests {
         assert_eq!(pane(10.0, 10.0, 20.0, 500.0).placement(None), Placement::Hidden);
         assert_eq!(pane(f64::NAN, 10.0, 500.0, 500.0).placement(None), Placement::Hidden);
         assert_eq!(pane(10.0, 10.0, f64::INFINITY, 500.0).placement(None), Placement::Hidden);
+    }
+
+    #[test]
+    fn a_title_bar_inside_the_content_area_moves_the_pane_down() {
+        let room = Some((1210.0, 790.0));
+        let reported = PaneBounds { page_height: 762.0, ..pane(711.0, 64.0, 499.0, 698.0) };
+        assert_eq!(reported.below_title_bar(room).placement(room), Placement::Shown { x: 711.0, y: 92.0, width: 499.0, height: 698.0 });
+        let full_screen = PaneBounds { page_height: 790.0, ..reported };
+        assert_eq!(full_screen.below_title_bar(room), full_screen);
+        assert_eq!(pane(0.0, 64.0, 500.0, 500.0).below_title_bar(room), pane(0.0, 64.0, 500.0, 500.0));
+        assert_eq!(reported.below_title_bar(None), reported);
     }
 
     #[test]

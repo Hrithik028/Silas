@@ -12,6 +12,9 @@ use crate::state::lock;
 pub const DEFAULT_REPOSITORY: &str = "Hrithik028/Silas";
 const GITHUB_API: &str = "https://api.github.com";
 const TAG_PREFIX: &str = "silas-v";
+/// The file the updater installs on this system, by the end of its name. Checked only on macOS, whose build can be
+/// missing from a release.
+const REQUIRED_ASSET: Option<&str> = if cfg!(target_os = "macos") { Some(".app.tar.gz") } else { None };
 const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 const FIRST_CHECK_AFTER: Duration = Duration::from_secs(5);
 pub const EVENT: &str = "update:available";
@@ -65,6 +68,13 @@ struct Release {
     draft: bool,
     #[serde(default)]
     prerelease: bool,
+    #[serde(default)]
+    assets: Vec<Asset>,
+}
+
+#[derive(Deserialize)]
+struct Asset {
+    name: String,
 }
 
 fn valid_repository(repository: &str) -> bool {
@@ -75,10 +85,11 @@ fn valid_repository(repository: &str) -> bool {
     part_ok(parts.next()) && part_ok(parts.next()) && parts.next().is_none()
 }
 
-fn newest(releases: Vec<Release>, current: &Version) -> Option<Update> {
+fn newest(releases: Vec<Release>, current: &Version, required_asset: Option<&str>) -> Option<Update> {
     releases
         .into_iter()
         .filter(|r| !r.draft && !r.prerelease)
+        .filter(|r| required_asset.is_none_or(|end| r.assets.iter().any(|asset| asset.name.ends_with(end))))
         .filter_map(|r| {
             let version = Version::parse(r.tag_name.strip_prefix(TAG_PREFIX)?).ok()?;
             (version.pre.is_empty() && version > *current).then_some((version, r))
@@ -109,7 +120,7 @@ pub async fn check(client: &reqwest::Client, api_base: &str, repository: &str, c
         bail!("GitHub answered {} for the releases of {repository}", response.status());
     }
     let releases: Vec<Release> = response.json().await.context("GitHub's release list was not readable")?;
-    Ok(newest(releases, current))
+    Ok(newest(releases, current, REQUIRED_ASSET))
 }
 
 fn current_version() -> Version {
@@ -355,6 +366,7 @@ mod tests {
             "name": "",
             "draft": draft,
             "prerelease": prerelease,
+            "assets": [{ "name": "Silas_universal.app.tar.gz" }],
         })
     }
 
@@ -383,6 +395,17 @@ mod tests {
         let request = request.await.unwrap();
         assert!(request.starts_with("GET /repos/o/r/releases?per_page=100 HTTP/1.1"), "{request}");
         assert!(request.to_ascii_lowercase().contains("user-agent: silas/"), "{request}");
+    }
+
+    #[test]
+    fn a_release_without_this_systems_build_is_passed_over() {
+        let mut releases = [release("silas-v0.21.1", false, false), release("silas-v0.21.0", false, false)];
+        releases[0]["assets"] = serde_json::json!([{ "name": "Silas_0.21.1_x64-setup.exe" }]);
+        releases[1]["assets"] = serde_json::json!([{ "name": "Silas_universal.app.tar.gz" }]);
+        let parsed = || releases.iter().map(|r| serde_json::from_value(r.clone()).unwrap()).collect();
+        let current = Version::new(0, 20, 0);
+        assert_eq!(newest(parsed(), &current, Some(".app.tar.gz")).unwrap().version, "0.21.0");
+        assert_eq!(newest(parsed(), &current, None).unwrap().version, "0.21.1");
     }
 
     #[tokio::test]

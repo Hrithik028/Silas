@@ -4,6 +4,7 @@
   import { draftOf } from "../lib/connectors";
   import { openExternal, pickFile, pickFolder } from "../lib/links";
   import { PROVIDERS, providerLabel } from "../lib/format";
+  import { shortcutKey } from "../lib/platform";
   import { app } from "../lib/state.svelte";
   import { clearProgress, loadProgress, saveProgress, STEPS, type OnboardingProgress, type OnboardingStep } from "../lib/onboarding";
   import { TEMPLATES, type BotTemplate, type SuggestedConnector } from "../lib/templates";
@@ -714,7 +715,7 @@
               </div>
             {/if}
 
-            <p class="note tips"><kbd>Enter</kbd> sends · <kbd>Ctrl</kbd> <kbd>K</kbd> searches · <kbd>Ctrl</kbd> <kbd>/</kbd> shows every shortcut</p>
+            <p class="note tips"><kbd>Enter</kbd> sends · <kbd>{shortcutKey}</kbd> <kbd>K</kbd> searches · <kbd>{shortcutKey}</kbd> <kbd>/</kbd> shows every shortcut</p>
             {#if failure}<p class="note warn-text">{failure}</p>{/if}
             <button class="btn primary block" onclick={() => finish()} disabled={finishing}>
               {createdBot ? `Chat with ${createdBot.name}` : "Start chatting"}

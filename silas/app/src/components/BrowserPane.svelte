@@ -25,7 +25,7 @@
       (!!page?.botBusy ||
         (!!chat && !!app.replies[chat.id] && !!lastTool && (lastTool.name.startsWith("browser_") || lastTool.name === "open_browser"))),
   );
-  const nativeVisible = $derived(!!url && app.overlays === 0 && app.view === "chats");
+  const nativeVisible = $derived(!!url && !page?.failed && app.overlays === 0 && app.view === "chats");
 
   $effect(() => {
     if (!editing) address = url;
@@ -42,6 +42,7 @@
         y: rect.top,
         width: rect.width,
         height: rect.height,
+        pageHeight: window.innerHeight,
         visible: nativeVisible && document.visibilityState === "visible",
       };
       void api.browserPaneBounds(bot.id, bounds).catch(() => {});
@@ -71,7 +72,7 @@
 
   onDestroy(() => {
     cancelAnimationFrame(frame);
-    void api.browserPaneBounds(bot.id, { x: 0, y: 0, width: 0, height: 0, visible: false }).catch(() => {});
+    void api.browserPaneBounds(bot.id, { x: 0, y: 0, width: 0, height: 0, pageHeight: 0, visible: false }).catch(() => {});
   });
 
   function go(event: SubmitEvent) {
@@ -165,6 +166,13 @@
           Pages open here when {bot.name} browses for you. Sites you sign in to here stay signed in for every bot. Type an address above, or ask {bot.name}
           to open one. You can take over at any time.
         </p>
+      </div>
+    {:else if page?.failed}
+      <div class="empty" role="alert">
+        <span class="globe"><Icon name="globe" size={22} /></span>
+        <strong>This page didn’t open</strong>
+        <p class="note">Check the address and your internet connection, then try again.</p>
+        <button class="btn small" onclick={() => app.paneCommand(() => api.browserReload(bot.id))}>Try again</button>
       </div>
     {:else if __SILAS_MOCK__}
       <MockPage {url} title={page?.title ?? ""} attention={page?.attention} />

@@ -19,7 +19,8 @@
         "minWidth": 380,
         "minHeight": 570,
         "backgroundColor": "#0e131c",
-        "center": true
+        "center": true,
+        "preventOverflow": true
       }
     ],
     "security": {
@@ -32,6 +33,7 @@
       "nsis",
       "deb",
       "appimage",
+      "app",
       "dmg"
     ],
     "publisher": "Silas",
@@ -50,6 +52,9 @@
         "displayLanguageSelector": false,
         "installerHooks": "windows/hooks.nsh"
       }
+    },
+    "macOS": {
+      "signingIdentity": "-"
     },
     "createUpdaterArtifacts": true
   },
