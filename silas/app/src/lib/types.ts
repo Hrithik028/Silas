@@ -235,6 +235,8 @@ export interface ProviderStatus {
   client: string | null;
   clientInstallUrl: string | null;
   available: boolean;
+  /** False when a subscription's program is missing or too old for tools. */
+  tools: boolean;
 }
 
 export interface CheckOutcome {

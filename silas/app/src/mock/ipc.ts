@@ -54,7 +54,7 @@ function bot(name: string, title: string, provider: ProviderId, model: string, e
     originalModel: "",
     primaryThread: "",
     library: [],
-    connection: { provider, model, workspaceActions: !provider.endsWith("_plan"), baseUrl: "" },
+    connection: { provider, model, workspaceActions: true, baseUrl: "" },
     autonomy: "ask_for_risky",
     ...extra,
   };
@@ -621,6 +621,7 @@ function status(provider: ProviderId): ProviderStatus {
     client: provider === "chat_gpt_plan" ? "Codex CLI" : provider === "claude_plan" ? "Claude Code" : null,
     clientInstallUrl: kind === "plan" ? "https://example.org/cli" : null,
     available: true,
+    tools: provider !== "claude_plan",
   };
 }
 
@@ -682,7 +683,8 @@ function stopTimers(chatId: string) {
 /** Starts the bot's reply to one message. */
 function answer(c: Chat, text: string) {
   inbox.set(c.id, []);
-  const toolBot = c.botId && !workspace.bots.find((b) => b.id === c.botId)?.connection.provider.endsWith("_plan");
+  const provider = workspace.bots.find((b) => b.id === c.botId)?.connection.provider;
+  const toolBot = provider && status(provider).tools;
   if (toolBot && /apply|browse|job page/i.test(text)) return browserTurn(c, text);
   if (toolBot && /rename|routine|plan|remember/i.test(text)) return agentTurn(c, text);
   const wantsAction = /legacy/i.test(text);

@@ -28,6 +28,12 @@ pub(crate) struct ModelCall {
     extra: Option<Value>,
 }
 
+impl ModelCall {
+    pub(crate) fn new(id: String, name: String, arguments: Value) -> Self {
+        Self { id, name, arguments: Ok(arguments), extra: None }
+    }
+}
+
 pub(crate) struct ModelTurn {
     pub(crate) text: String,
     pub(crate) calls: Vec<ModelCall>,

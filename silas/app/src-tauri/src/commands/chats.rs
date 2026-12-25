@@ -79,9 +79,6 @@ fn checked_connection(view: ConnectionView) -> Res<BotConnection> {
     } else {
         connection.base_url.clear();
     }
-    if connection.provider.is_plan() {
-        connection.workspace_actions = false;
-    }
     Ok(connection)
 }
 

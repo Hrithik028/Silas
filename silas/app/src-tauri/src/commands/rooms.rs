@@ -6,7 +6,7 @@ use silas_core::model::{Autonomy, Bot, Message};
 use tauri::{AppHandle, Emitter, State};
 
 use crate::approval::AppApprover;
-use crate::commands::replies::{begin, emit_done, emit_error, run_turn, save_or_resend, take_staged, turn, view, Work};
+use crate::commands::replies::{begin, check_tools, emit_done, emit_error, run_turn, save_or_resend, take_staged, turn, view, Work};
 use crate::dto::{speaker_prefix, MessageView, ReplyDone};
 use crate::host::AppToolHost;
 use crate::rooms::{self, Chain, Member, Notify, RoomSettings, RoomStatus, Step, StepOutcome};
@@ -29,6 +29,7 @@ fn notifier(app: &AppHandle) -> Notify {
 pub async fn send(app: AppHandle, state: Arc<AppState>, chat_id: String, text: String, attachments: Vec<String>) -> Res<MessageView> {
     let body = text.trim().to_owned();
     require_members(&members_of(&state, &chat_id)?)?;
+    check_tools(&state, &chat_id).await;
     let files = take_staged(&state, &attachments).map_err(crate::state::text)?;
     let (saved, waiting) = save_or_resend(&state, &chat_id, &body, files, true).map_err(crate::state::text)?;
     if !waiting {
@@ -95,7 +96,7 @@ async fn run_step(
         let Some(chat) = ws.chats.iter().find(|c| c.id == chat_id) else { return StepOutcome { answered: false } };
         let mut next = turn(state, bot, chat, &ws.openai_default_model);
         let current = lock(chain);
-        let prompt = rooms::room_prompt(&current.members, &bot.id, lead, !bot.connection.provider.is_plan());
+        let prompt = rooms::room_prompt(&current.members, &bot.id, lead, silas_ai::subscription::has_tools(bot.connection.provider));
         next.request.instructions = [next.request.instructions.trim(), prompt.as_str()].join("\n\n").trim().to_owned();
         if let Some(note) = rooms::step_prompt(&current, step, first) {
             next.request.history.push(new_message("user", note));

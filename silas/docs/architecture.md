@@ -47,7 +47,7 @@ depend sideways except `silas-browser` -> `silas-connectors` for vault lookups.
 - `Action` = `CreateChat{title}` | `RenameChat{title}` | `SaveRoutine{name, prompt, schedule}`; always
   approved by the user before the app applies it.
 - `models::{ollama_models(), openai_models(key)}`, `keys::verify(provider, key) -> KeyCheckOutcome`,
-  `subscription::{check_login, sign_in}`.
+  `subscription::{check_login, sign_in, check_tools, has_tools}`.
 
 ### silas-connectors
 - `vault::{list, save, remove, login_for(host)}`: logins in the OS keychain; a login is only returned
@@ -104,8 +104,10 @@ cargo test --workspace
 
 Goal: every bot turn on an API or Ollama connection becomes model -> tool calls -> results -> model,
 with risky steps waiting for the user's approval card, per-bot memory notes the user can read and
-edit, and skills as Markdown files. Subscription connections (Codex CLI, Claude Code) keep using
-`engine::reply` and receive memory and skills as instructions only; they get no tools in phase 2.
+edit, and skills as Markdown files. Subscription connections (Codex CLI, Claude Code) get the same
+tools: the official program runs the model and calls Silas's tools on a server on this computer that
+lives as long as the reply (`agent::plan`). A program too old for that (`subscription::has_tools`)
+only chats, through `engine::reply`, with memory and skills as instructions.
 
 ## silas-core (owner: core agent)
 - `model::Autonomy { AskEveryTime, #[default] AskForRisky, RunAlone }` (serde snake_case),
@@ -136,8 +138,8 @@ edit, and skills as Markdown files. Subscription connections (Codex CLI, Claude 
   Approval: `AskEveryTime` asks for every call, `AskForRisky` only for `Risky`, `RunAlone` never.
   A declined call returns "The user declined this step." to the model. Tool output is clipped to 16 KiB.
 - Native tool calling for OpenAI Responses, Anthropic Messages, Gemini/OpenRouter/OpenAI-compatible
-  chat completions, xAI, and Ollama `/api/chat` tools, all streamed. Subscriptions fall back to
-  `engine::reply`.
+  chat completions, xAI, and Ollama `/api/chat` tools, all streamed. Subscriptions go through
+  `agent::plan`.
 - The three old app actions become ordinary tools supplied by the app's host.
 
 ## app (owner: app agent)

@@ -1,4 +1,5 @@
 //! The multi-step agent turn: model, tool calls, approvals, results, model again.
+mod plan;
 mod wire;
 #[cfg(test)]
 mod tests;
@@ -14,6 +15,7 @@ use crate::{
     engine::{self, ReplyRequest},
     ollama,
     provider::{self, connector_request, ConnectedTask, BROWSER_NOTE, DEVICE_NOTE},
+    subscription,
     tools::{needs_approval, Approver, Risk, ToolCall, ToolHost, ToolSpec},
 };
 use wire::{Conversation, ModelCall, ToolResult};
@@ -117,8 +119,8 @@ pub struct AgentOutcome {
     pub connected_task: Option<ConnectedTask>,
 }
 
-/// Runs one bot turn. API and Ollama connections get native tool calling; subscription connections
-/// reply through [`engine::reply`] without tools.
+/// Runs one bot turn. API and Ollama connections get native tool calling, subscription connections
+/// the same tools through their official program, or a reply without tools when that program is too old.
 pub async fn run(
     req: AgentRequest,
     host: &dyn ToolHost,
@@ -127,7 +129,7 @@ pub async fn run(
     mut on_event: impl FnMut(AgentEvent) + Send,
 ) -> Result<AgentOutcome> {
     let AgentRequest { connection, instructions, history, session_key, openai_default_model, autonomy, max_steps } = req;
-    if connection.provider.is_plan() {
+    if !subscription::has_tools(connection.provider) {
         let request = ReplyRequest { connection, instructions, history, session_key, openai_default_model };
         let reply = engine::reply(request, |delta| on_event(AgentEvent::Delta(delta.to_owned()))).await?;
         return Ok(AgentOutcome { text: reply.text, steps: Vec::new(), connected_task: reply.connected_task });
@@ -136,6 +138,10 @@ pub async fn run(
     let browser = drives_browser(&specs);
     let instructions = format!("{}\n\n{}", instructions.trim(), if browser { BROWSER_NOTE } else { DEVICE_NOTE });
     let model = connection.effective_model(&openai_default_model).clone();
+    if connection.provider.is_plan() {
+        let policy = Policy::new(autonomy, max_steps, specs);
+        return plan::run(connection.provider, &model, &instructions, &history, policy, host, approver, inbox, &mut on_event).await;
+    }
     let conversation = if connection.provider == Provider::Ollama {
         Conversation::ollama(ollama::OLLAMA_URL, &model, &instructions, &history, &specs).await?
     } else {
@@ -213,6 +219,77 @@ impl<F: FnMut(AgentEvent)> Transcript<'_, F> {
     }
 }
 
+/// The tool calls of one turn, whichever way the model makes them.
+struct Calls<'a> {
+    policy: Policy,
+    host: &'a dyn ToolHost,
+    approver: &'a dyn Approver,
+    inbox: &'a dyn Inbox,
+    steps: Vec<ToolStep>,
+    failed: HashMap<String, String>,
+    connected_task: Option<ConnectedTask>,
+}
+
+impl<'a> Calls<'a> {
+    fn new(policy: Policy, host: &'a dyn ToolHost, approver: &'a dyn Approver, inbox: &'a dyn Inbox) -> Self {
+        Self { policy, host, approver, inbox, steps: Vec::new(), failed: HashMap::new(), connected_task: None }
+    }
+
+    /// Runs the call at `position` in the model's step, or says why it did not run.
+    async fn run<F: FnMut(AgentEvent) + Send>(&mut self, call: &ModelCall, position: usize, transcript: &mut Transcript<'_, F>) -> ToolResult {
+        let key = call_key(call);
+        let ran = if self.inbox.has_message() {
+            interrupted(call, transcript)
+        } else if position >= MAX_CALLS_PER_STEP {
+            skipped(call, format!("Skipped: at most {MAX_CALLS_PER_STEP} tool calls run in one step."), transcript)
+        } else if let Some(earlier) = self.failed.get(&key) {
+            repeated(call, earlier, transcript)
+        } else {
+            let ran = run_call(call, &self.policy, self.host, self.approver, self.inbox, transcript, &mut self.connected_task).await;
+            if ran.0.status == StepStatus::Failed {
+                self.failed.insert(key, ran.0.output.clone());
+            }
+            ran
+        };
+        self.record(ran)
+    }
+
+    fn record(&mut self, (step, ok): (ToolStep, bool)) -> ToolResult {
+        let result = ToolResult { id: step.id.clone(), name: step.name.clone(), output: step.output.clone(), ok };
+        self.steps.push(step);
+        result
+    }
+
+    fn offered(&self, task: &ConnectedTask) -> bool {
+        !(self.policy.browser && task.is_job_site())
+    }
+
+    /// Reports the messages the model reads next and keeps the connection the text so far asked for.
+    fn pick_up<F: FnMut(AgentEvent)>(&mut self, transcript: &mut Transcript<'_, F>, messages: Vec<Message>) {
+        let mut said = std::mem::take(&mut transcript.text);
+        let marker = connector_request(&mut said).filter(|task| self.offered(task));
+        self.connected_task = self.connected_task.take().or(marker);
+        transcript.emit(AgentEvent::PickedUp { said: said.trim().to_owned(), messages });
+    }
+
+    fn stop_at_limit<F: FnMut(AgentEvent)>(&self, transcript: &mut Transcript<'_, F>) {
+        let separator = if transcript.text.is_empty() { "" } else { "\n\n" };
+        transcript.push(&format!(
+            "{separator}I stopped after {} steps before finishing. Send a message if you want me to continue.",
+            self.policy.max_steps
+        ));
+    }
+
+    fn outcome(self, mut text: String) -> Result<AgentOutcome> {
+        let marker = connector_request(&mut text).filter(|task| self.offered(task));
+        let connected_task = self.connected_task.or(marker);
+        if text.trim().is_empty() && self.steps.is_empty() && connected_task.is_none() {
+            bail!("The provider returned an empty reply.");
+        }
+        Ok(AgentOutcome { text: text.trim().to_owned(), steps: self.steps, connected_task })
+    }
+}
+
 async fn drive<F: FnMut(AgentEvent) + Send>(
     mut conversation: Conversation,
     policy: Policy,
@@ -222,11 +299,8 @@ async fn drive<F: FnMut(AgentEvent) + Send>(
     on_event: &mut F,
 ) -> Result<AgentOutcome> {
     let mut transcript = Transcript { text: String::new(), on_event };
-    let mut steps = Vec::new();
-    let mut failed: HashMap<String, String> = HashMap::new();
-    let mut connected_task = None;
     let max_steps = policy.max_steps;
-    let offered = |task: &ConnectedTask| !(policy.browser && task.is_job_site());
+    let mut calls = Calls::new(policy, host, approver, inbox);
     let mut step = 0;
     loop {
         step += 1;
@@ -248,59 +322,28 @@ async fn drive<F: FnMut(AgentEvent) + Send>(
                 break;
             }
             conversation.record(&turn, &[]);
-            connected_task = connected_task.or(pick_up(&mut conversation, &mut transcript, messages).filter(offered));
+            conversation.add_messages(&messages);
+            calls.pick_up(&mut transcript, messages);
             step = 0;
             continue;
         }
         if step >= max_steps && !inbox.has_message() {
-            let separator = if transcript.text.is_empty() { "" } else { "\n\n" };
-            transcript.push(&format!(
-                "{separator}I stopped after {max_steps} steps before finishing. Send a message if you want me to continue."
-            ));
+            calls.stop_at_limit(&mut transcript);
             break;
         }
         let mut results = Vec::with_capacity(turn.calls.len());
         for (position, call) in turn.calls.iter().enumerate() {
-            let key = call_key(call);
-            let (step, ok) = if inbox.has_message() {
-                interrupted(call, &mut transcript)
-            } else if position >= MAX_CALLS_PER_STEP {
-                skipped(call, &mut transcript)
-            } else if let Some(earlier) = failed.get(&key) {
-                repeated(call, earlier, &mut transcript)
-            } else {
-                let ran = run_call(call, &policy, host, approver, inbox, &mut transcript, &mut connected_task).await;
-                if ran.0.status == StepStatus::Failed {
-                    failed.insert(key, ran.0.output.clone());
-                }
-                ran
-            };
-            results.push(ToolResult { id: step.id.clone(), name: step.name.clone(), output: step.output.clone(), ok });
-            steps.push(step);
+            results.push(calls.run(call, position, &mut transcript).await);
         }
         conversation.record(&turn, &results);
         let messages = inbox.take();
         if !messages.is_empty() {
-            connected_task = connected_task.or(pick_up(&mut conversation, &mut transcript, messages).filter(offered));
+            conversation.add_messages(&messages);
+            calls.pick_up(&mut transcript, messages);
             step = 0;
         }
     }
-    let mut text = transcript.text;
-    let marker = connector_request(&mut text).filter(offered);
-    let connected_task = connected_task.or(marker);
-    if text.trim().is_empty() && steps.is_empty() && connected_task.is_none() {
-        bail!("The provider returned an empty reply.");
-    }
-    Ok(AgentOutcome { text: text.trim().to_owned(), steps, connected_task })
-}
-
-/// Hands the waiting messages to the model and returns the connection the text so far asked for.
-fn pick_up<F: FnMut(AgentEvent)>(conversation: &mut Conversation, transcript: &mut Transcript<'_, F>, messages: Vec<Message>) -> Option<ConnectedTask> {
-    conversation.add_messages(&messages);
-    let mut said = std::mem::take(&mut transcript.text);
-    let marker = connector_request(&mut said);
-    transcript.emit(AgentEvent::PickedUp { said: said.trim().to_owned(), messages });
-    marker
+    calls.outcome(transcript.text)
 }
 
 fn finished<F: FnMut(AgentEvent)>(
@@ -328,10 +371,9 @@ fn started<F: FnMut(AgentEvent)>(transcript: &mut Transcript<'_, F>, call: &Tool
     transcript.emit(AgentEvent::ToolStarted { id: call.id.clone(), name: call.name.clone(), arguments: call.arguments.clone() });
 }
 
-fn skipped<F: FnMut(AgentEvent)>(call: &ModelCall, transcript: &mut Transcript<'_, F>) -> (ToolStep, bool) {
+fn skipped<F: FnMut(AgentEvent)>(call: &ModelCall, output: String, transcript: &mut Transcript<'_, F>) -> (ToolStep, bool) {
     let call = ToolCall { id: call.id.clone(), name: call.name.clone(), arguments: arguments_of(call) };
     started(transcript, &call);
-    let output = format!("Skipped: at most {MAX_CALLS_PER_STEP} tool calls run in one step.");
     finished(transcript, call, StepStatus::Failed, output)
 }
 

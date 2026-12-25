@@ -43,13 +43,13 @@ pub struct Member {
     pub id: String,
     pub name: String,
     pub title: String,
-    /// Subscription connections reply without tools.
+    /// False when its subscription's program is too old for tools.
     pub tools: bool,
 }
 
 impl From<&Bot> for Member {
     fn from(bot: &Bot) -> Self {
-        Self { id: bot.id.clone(), name: bot.name.clone(), title: bot.title.clone(), tools: !bot.connection.provider.is_plan() }
+        Self { id: bot.id.clone(), name: bot.name.clone(), title: bot.title.clone(), tools: silas_ai::subscription::has_tools(bot.connection.provider) }
     }
 }
 

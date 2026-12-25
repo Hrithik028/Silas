@@ -63,7 +63,7 @@
   const chatBot = $derived(app.bot(chat.botId));
   const waitingNote = $derived.by(() => {
     if (chat.isGroup) return "Will be read when the room finishes";
-    return chatBot?.connection.provider.endsWith("_plan") ? "Will be read after this reply" : "Will be read next";
+    return chatBot && !app.usesTools(chatBot.connection.provider) ? "Will be read after this reply" : "Will be read next";
   });
   const actionsBlocked = $derived(
     !chatBot || chatBot.connection.provider === "ollama" || !chatBot.connection.workspaceActions

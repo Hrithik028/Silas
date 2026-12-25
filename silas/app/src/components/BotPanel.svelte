@@ -349,7 +349,7 @@
         {/if}
       {/if}
 
-      {#if kind !== "plan"}
+      {#if app.usesTools(edit.provider)}
         <label class="check">
           <input type="checkbox" bind:checked={edit.workspaceActions} />
           Let it create and rename chats and save routines
@@ -375,10 +375,11 @@
       {#if feedback}<p class="note" class:ok-text={feedback.ok} class:warn-text={!feedback.ok}>{feedback.text}</p>{/if}
 
       <h4>When it uses tools</h4>
-      {#if providerKind(bot.connection.provider) === "plan"}
+      {#if !app.usesTools(bot.connection.provider)}
+        {@const client = app.providerStatus(bot.connection.provider)}
         <p class="note">
-          Subscription plans reply through their own app, so {bot.name} gets memory and skills as instructions but no tools.
-          Pick an API key or a local model to let it use tools.
+          {client?.available ? "Update" : "Install"} {client?.client} to let {bot.name} use tools.
+          {#if client?.available}Until then it can only chat.{/if}
         </p>
       {:else}
         <div class="autonomy" role="radiogroup" aria-label="When it uses tools">

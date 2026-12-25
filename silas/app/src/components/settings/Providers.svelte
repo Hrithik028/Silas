@@ -147,6 +147,9 @@
       Use an eligible subscription through {status?.client ?? "the provider’s CLI"}. Once signed in, choose this
       connection in a bot’s model settings. Your provider controls plans, models and usage limits.
     </p>
+    {#if status?.available && !status.tools}
+      <p class="note warn-text">Your {status.client} is too old for tools, so these bots can only chat. Update it, then choose Check connection.</p>
+    {/if}
     <div class="row">
       <button class="btn" onclick={check} disabled={busy}>Check connection</button>
       <button class="btn primary" onclick={signIn} disabled={busy}>Sign in with {status?.client ?? "CLI"}</button>

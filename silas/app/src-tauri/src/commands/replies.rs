@@ -7,9 +7,9 @@ use anyhow::{ensure, Context, Result};
 use serde::Serialize;
 use serde_json::json;
 use silas_ai::agent::{self, AgentEvent, AgentRequest};
-use silas_ai::{Action, ConnectedTask, Inbox, NoInbox, ReplyRequest, ToolCall};
+use silas_ai::{subscription, Action, ConnectedTask, Inbox, NoInbox, ToolCall};
 use silas_core::model::{Attachment, Bot, Chat, Message, Provider, Routine};
-use silas_core::skills;
+use silas_core::skills::{self, Skill};
 use silas_connectors::builtin::JobsConnector;
 use silas_connectors::framework::Connector;
 use silas_connectors::{gmail, jobs};
@@ -236,15 +236,30 @@ pub(crate) struct TurnReply {
     pub(crate) files: Vec<Attachment>,
 }
 
+/// Finds out whether the bots of this chat can use tools; [`turn`] and [`skills_for`] rely on it.
+pub(crate) async fn check_tools(state: &AppState, chat_id: &str) {
+    let providers: Vec<_> = {
+        let ws = state.ws();
+        let Some(chat) = ws.chats.iter().find(|c| c.id == chat_id) else { return };
+        ws.bots.iter().filter(|b| chat.bot_id.as_ref() == Some(&b.id) || chat.member_ids.contains(&b.id)).map(|b| b.connection.provider).collect()
+    };
+    subscription::check_tools(providers).await;
+}
+
+/// The bot's skills, with Silas's own when its connection can load them.
+pub(crate) fn skills_for(state: &AppState, bot: &Bot) -> (Vec<Skill>, SkillAccess) {
+    let own = skills::list(&state.data_dir, &bot.id).unwrap_or_default();
+    if subscription::has_tools(bot.connection.provider) {
+        (crate::documents::with_builtin_skills(own), SkillAccess::Tools)
+    } else {
+        (own, SkillAccess::Inline)
+    }
+}
+
 pub(crate) fn turn(state: &AppState, bot: &Bot, chat: &Chat, openai_default: &str) -> Turn {
     let notes = state.store.memory_list(&bot.id).unwrap_or_default();
     let user_name = state.user_name();
-    let own = skills::list(&state.data_dir, &bot.id).unwrap_or_default();
-    let (skills, access) = if bot.connection.provider.is_plan() {
-        (own, SkillAccess::Inline)
-    } else {
-        (crate::documents::with_builtin_skills(own), SkillAccess::Tools)
-    };
+    let (skills, access) = skills_for(state, bot);
     Turn {
         bot: bot.clone(),
         chat_id: chat.id.clone(),
@@ -287,24 +302,6 @@ pub(crate) async fn run_turn(app: &AppHandle, state: &Arc<AppState>, turn: Turn)
     request.instructions = with_note(&request.instructions, &state.tool_lessons.note(&bot.id));
     if !asked {
         let _ = app.emit("reply:delta", ReplyDelta { chat_id: &chat_id, bot_id: &bot.id, text: "" });
-    }
-    if bot.connection.provider.is_plan() {
-        let emitter = app.clone();
-        let (id, bot_id) = (chat_id.clone(), bot.id.clone());
-        let request = ReplyRequest {
-            connection: request.connection,
-            instructions: request.instructions,
-            history: request.history,
-            session_key: request.session_key,
-            openai_default_model: request.openai_default_model,
-        };
-        let reply = silas_ai::reply(request, move |delta| {
-            if !asked {
-                let _ = emitter.emit("reply:delta", ReplyDelta { chat_id: &id, bot_id: &bot_id, text: delta });
-            }
-        })
-        .await?;
-        return Ok(TurnReply { text: reply.text, actions: reply.actions, connected_task: reply.connected_task, files: Vec::new() });
     }
     let approver = AppApprover {
         approvals: state.approvals.clone(),
@@ -354,6 +351,7 @@ pub(crate) async fn ask_bot(app: &AppHandle, state: &Arc<AppState>, chat_id: &st
     );
     let chat = Chat { id: chat_id.to_owned(), messages: vec![new_message("user", asking)], ..Chat::default() };
     let openai_default = state.ws().openai_default_model.clone();
+    subscription::check_tools([target.connection.provider]).await;
     let mut next = turn(state, target, &chat, &openai_default);
     next.asked = true;
     let answer = run_turn(app, state, next).await?.text;
@@ -371,6 +369,7 @@ pub async fn message_send(
 ) -> Res<MessageView> {
     let state = shared.get()?;
     let body = text.trim().to_owned();
+    check_tools(&state, &chat_id).await;
     let files = take_staged(&state, &attachments.unwrap_or_default()).map_err(crate::state::text)?;
     let entry = lock(&state.browsers).get(&chat_id).cloned().filter(|e| e.session.accepts_reply(&chat_id, &body));
     let (saved, waiting) = save_or_resend(&state, &chat_id, &body, files, entry.is_none()).map_err(crate::state::text)?;

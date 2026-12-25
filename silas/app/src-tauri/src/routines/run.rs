@@ -2,19 +2,19 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use silas_ai::agent::{self, AgentEvent, AgentRequest};
-use silas_ai::ReplyRequest;
+use silas_ai::subscription;
 use silas_core::model::{Bot, Chat, Message, Routine};
 use silas_core::routines::{RoutineRun, RunStatus};
-use silas_core::{skills, Store};
+use silas_core::Store;
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_notification::NotificationExt;
 
 use super::approver::RoutineApprover;
 use super::view::{detail, run_view};
-use crate::commands::replies::{answer_waiting, picked_up};
+use crate::commands::replies::{answer_waiting, picked_up, skills_for};
 use crate::dto::{message_view, ReplyDelta, ReplyDone, ReplyError, ToolEvent};
 use crate::host::{AppToolHost, ApplicationBrowser};
-use crate::prompt::{system_prompt, SkillAccess};
+use crate::prompt::system_prompt;
 use crate::running::ChatInbox;
 use crate::state::{lock, new_id, new_message, now_ms, AppState};
 use crate::tool_lessons::with_note;
@@ -260,25 +260,12 @@ async fn turn(app: &AppHandle, state: &Arc<AppState>, routine: &Routine, bot: &B
 
     let notes = state.store.memory_list(&bot.id).unwrap_or_default();
     let user_name = state.user_name();
-    let plan = bot.connection.provider.is_plan();
-    let mut skills = skills::list(&state.data_dir, &bot.id).unwrap_or_default();
-    if !plan {
-        skills = crate::documents::with_builtin_skills(skills);
-    }
-    let instructions = system_prompt(&bot.instructions, &user_name, &notes, &skills, if plan { SkillAccess::Inline } else { SkillAccess::Tools });
+    subscription::check_tools([bot.connection.provider]).await;
+    let (skills, access) = skills_for(state, bot);
+    let instructions = system_prompt(&bot.instructions, &user_name, &notes, &skills, access);
     let history = history(state, chat_id, routine);
     let openai_default_model = state.ws().openai_default_model.clone();
     let session_key = state.session_key(bot.connection.provider);
-
-    if plan {
-        let (emitter, id, bot_id) = (app.clone(), chat_id.to_owned(), bot.id.clone());
-        let request = ReplyRequest { connection: bot.connection.clone(), instructions, history, session_key, openai_default_model };
-        let reply = silas_ai::reply(request, move |delta| {
-            let _ = emitter.emit("reply:delta", ReplyDelta { chat_id: &id, bot_id: &bot_id, text: delta });
-        })
-        .await?;
-        return Ok(reply.text);
-    }
 
     let approver = {
         let (waiting_app, waiting_state) = (app.clone(), state.clone());

@@ -27,10 +27,10 @@
   const draftKey = $derived(chat?.id ?? `new:${bot?.id ?? ""}`);
   const empty = $derived(!chat || !chat.messages.some(isConversationMessage));
   const busy = $derived(!!chat && !!app.replies[chat.id]);
-  const onPlan = $derived(!!bot?.connection.provider.endsWith("_plan"));
+  const chatOnly = $derived(!!bot && !app.usesTools(bot.connection.provider));
   const placeholder = $derived.by(() => {
     if (!busy) return `Message ${bot?.name}`;
-    return onPlan ? `Message ${bot?.name} (read after this reply)` : `Send a message to redirect ${bot?.name}`;
+    return chatOnly ? `Message ${bot?.name} (read after this reply)` : `Send a message to redirect ${bot?.name}`;
   });
   const avatar = $derived(app.avatars.get(bot?.id ?? "") ?? 0);
   const threads = $derived(bot ? app.botChats(bot.id) : []);
@@ -58,7 +58,7 @@
     if (!bot) return false;
     app.openPane();
     if (url) await app.paneCommand(() => api.browserNavigate(bot.id, url));
-    if (onPlan) return true;
+    if (chatOnly) return true;
     return app.send(target, text);
   }
 
@@ -72,7 +72,7 @@
     const target = await ensureChat();
     if (!target) return false;
     if (files.length) return app.send(target, text, files);
-    const apply = busy && !onPlan ? null : applicationRequest(text);
+    const apply = busy && !chatOnly ? null : applicationRequest(text);
     if (apply && !app.workspace.externalBrowser) return applyInPane(target, apply.url, text);
     if (apply) {
       app.browserDialog = { chatId: target.id, url: apply.url };

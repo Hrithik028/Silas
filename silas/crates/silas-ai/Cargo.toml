@@ -10,11 +10,15 @@ async-trait = "0.1"
 serde.workspace = true
 serde_json.workspace = true
 silas-core.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["net"] }
 reqwest.workspace = true
 keyring.workspace = true
 tempfile.workspace = true
 base64 = "0.22"
+uuid.workspace = true
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+process-wrap = { version = "11", default-features = false, features = ["tokio1", "creation-flags", "job-object", "process-group"] }
+rmcp = { version = "3.14", default-features = false, features = ["server", "transport-streamable-http-server"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["net"] }
+tokio = { workspace = true, features = ["io-std"] }

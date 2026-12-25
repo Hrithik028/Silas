@@ -17,7 +17,7 @@
   });
 
   const skills = $derived(app.skills[bot.id]);
-  const autonomous = $derived(bot.connection.provider !== "chat_gpt_plan" && bot.connection.provider !== "claude_plan");
+  const autonomous = $derived(app.usesTools(bot.connection.provider));
 </script>
 
 <p class="note">

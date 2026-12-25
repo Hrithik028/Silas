@@ -1,10 +1,12 @@
 //! Chat through the official Codex and Claude Code CLIs. They keep ownership of sign-in and tokens.
 use std::{
+    collections::HashMap,
     env,
     ffi::OsString,
     path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
-    time::Duration,
+    sync::{LazyLock, Mutex, PoisonError},
+    time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::{bail, ensure, Context, Result};
@@ -25,8 +27,13 @@ use crate::{
 };
 
 const OUTPUT_LIMIT: usize = 1024 * 1024;
+const LOGIN_LIMIT: Duration = Duration::from_secs(15);
+/// The oldest Codex CLI and Claude Code that Silas's tools were tried with.
+const TOOLS_SINCE: [(Provider, Version); 2] = [(Provider::ChatGptPlan, (0, 150, 0)), (Provider::ClaudePlan, (2, 1, 248))];
+/// How long a program's version is trusted; an update may keep the file's size and date.
+const VERSION_AGE: Duration = Duration::from_secs(10 * 60);
 #[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(windows)]
 const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
 
@@ -84,7 +91,76 @@ pub fn cli_path(provider: Provider) -> Result<Option<PathBuf>> {
     Ok(candidates(name, &SearchEnv::current()).into_iter().find(|p| p.is_file()))
 }
 
-fn client(provider: Provider) -> Result<Command> {
+type Version = (u32, u32, u32);
+
+struct Checked {
+    file: Option<(SystemTime, u64)>,
+    at: Instant,
+    tools: bool,
+}
+
+static CHECKED: LazyLock<Mutex<HashMap<PathBuf, Checked>>> = LazyLock::new(Mutex::default);
+
+fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let file = std::fs::metadata(path).ok()?;
+    Some((file.modified().ok()?, file.len()))
+}
+
+/// Reads `codex-cli 0.180.0` and `2.1.357 (Claude Code)`.
+fn version(output: &str) -> Option<Version> {
+    output.split_whitespace().find_map(|word| {
+        let mut numbers = word.split(['.', '-']).map(|part| part.parse().ok());
+        Some((numbers.next()??, numbers.next()??, numbers.next()??))
+    })
+}
+
+async fn check_version(provider: Provider, path: PathBuf) -> bool {
+    let read = async {
+        let mut command = Command::new(&path);
+        command.arg("--version");
+        let dir = tempfile::tempdir()?;
+        run(command, dir.path(), &[], LOGIN_LIMIT, |_| Ok(())).await
+    };
+    let found = read.await.ok().and_then(|output| version(&output.stdout));
+    let tools = TOOLS_SINCE.iter().any(|(plan, since)| *plan == provider && found.is_some_and(|found| found >= *since));
+    let checked = Checked { file: file_stamp(&path), at: Instant::now(), tools };
+    CHECKED.lock().unwrap_or_else(PoisonError::into_inner).insert(path, checked);
+    tools
+}
+
+/// Finds out whether the programs of these plans are new enough for tools; [`has_tools`] then knows.
+pub async fn check_tools(providers: impl IntoIterator<Item = Provider>) {
+    for provider in providers {
+        let Ok(Some(path)) = cli_path(provider) else { continue };
+        let known = CHECKED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&path)
+            .is_some_and(|checked| checked.at.elapsed() < VERSION_AGE && checked.file == file_stamp(&path));
+        if !known {
+            check_version(provider, path).await;
+        }
+    }
+}
+
+/// Like [`check_tools`] for one plan, without trusting an earlier answer.
+pub async fn check_tools_now(provider: Provider) -> bool {
+    match cli_path(provider) {
+        Ok(Some(path)) => check_version(provider, path).await,
+        _ => false,
+    }
+}
+
+/// Whether replies on this connection can use tools. A plan needs a program that [`check_tools`] found new enough.
+pub fn has_tools(provider: Provider) -> bool {
+    match cli_path(provider) {
+        Err(_) => true,
+        Ok(None) => false,
+        Ok(Some(path)) => CHECKED.lock().unwrap_or_else(PoisonError::into_inner).get(&path).is_some_and(|checked| checked.tools),
+    }
+}
+
+pub(crate) fn client(provider: Provider) -> Result<Command> {
     let name = cli_name(provider)?;
     let path = cli_path(provider)?.with_context(|| format!("Install the official {name} CLI, then reopen Silas."))?;
     Ok(plan_command(&path))
@@ -214,7 +290,7 @@ pub async fn check_login(provider: Provider) -> Result<()> {
         command.args(["auth", "status"]);
     }
     let dir = tempfile::tempdir()?;
-    let output = run(command, dir.path(), &[], Duration::from_secs(15), |_| Ok(())).await?;
+    let output = run(command, dir.path(), &[], LOGIN_LIMIT, |_| Ok(())).await?;
     ensure!(
         output.status.success() && is_plan_login(provider, &output.stdout, &output.stderr),
         "Sign in with your {} account in Providers, then retry.",
@@ -276,19 +352,20 @@ impl ClaudeStream {
     }
 }
 
+/// Codex features that act on the computer, reach the web or load the person's own add-ons.
+pub(crate) const CODEX_OFF: [&str; 13] = [
+    "shell_tool", "unified_exec", "apps", "plugins", "multi_agent", "multi_agent_v2", "hooks", "memories", "computer_use",
+    "browser_use", "browser_use_external", "view_image", "image_generation",
+];
+
 fn reply_args(provider: Provider, model: &str) -> Vec<String> {
     let mut args: Vec<String> = if provider == Provider::ChatGptPlan {
-        [
+        let base = [
             "exec", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check", "--sandbox", "read-only",
             "-c", "approval_policy=\"never\"", "-c", "forced_login_method=\"chatgpt\"", "-c", "web_search=\"disabled\"",
-            "--disable", "shell_tool", "--disable", "unified_exec", "--disable", "apps",
-            "--disable", "plugins", "--disable", "multi_agent", "--disable", "multi_agent_v2",
-            "--disable", "hooks", "--disable", "memories", "--disable", "computer_use",
-            "--disable", "browser_use", "--disable", "browser_use_external",
-            "--disable", "view_image", "--disable", "image_generation", "--color", "never",
-        ]
-        .map(String::from)
-        .to_vec()
+            "--color", "never",
+        ];
+        base.into_iter().chain(CODEX_OFF.iter().flat_map(|feature| ["--disable", feature])).map(String::from).collect()
     } else {
         [
             "-p", "--safe-mode", "--restricted", "--tools", "", "--strict-mcp-config",
@@ -307,12 +384,12 @@ fn reply_args(provider: Provider, model: &str) -> Vec<String> {
     args
 }
 
-fn failure(provider: Provider, stdout: &str, stderr: &str) -> anyhow::Error {
+pub(crate) fn failure(provider: Provider, stdout: &str, stderr: &str) -> anyhow::Error {
     let diagnostics = format!("{stdout}\n{stderr}").to_lowercase();
     let label = provider.label();
-    if ["rate limit", "usage limit", "quota exceeded", "insufficient_quota"].iter().any(|term| diagnostics.contains(term)) {
+    if ["rate limit", "usage limit", "usagelimitexceeded", "ratelimitexceeded", "quota exceeded", "insufficient_quota"].iter().any(|term| diagnostics.contains(term)) {
         anyhow::anyhow!("{label} reported a usage limit. Check usage in the official client and retry.")
-    } else if diagnostics.contains("unexpected argument") || diagnostics.contains("unknown option") {
+    } else if diagnostics.contains("unexpected argument") || diagnostics.contains("unknown option") || diagnostics.contains("unknown feature flag") {
         anyhow::anyhow!("Update the official CLI to use subscription chat.")
     } else if diagnostics.contains("access is denied") || diagnostics.contains("permission denied") {
         anyhow::anyhow!("The provider CLI could not access its local configuration. Open its official client as your own user and retry.")
@@ -519,5 +596,34 @@ mod tests {
         assert!(failure(Provider::ClaudePlan, "", "Usage limit reached").to_string().contains("usage limit"));
         assert!(failure(Provider::ChatGptPlan, "", "error: unexpected argument").to_string().contains("Update"));
         assert!(cli_name(Provider::OpenAi).is_err());
+    }
+
+    #[test]
+    fn reads_the_versions_both_programs_print() {
+        assert_eq!(version("codex-cli 0.180.0\n"), Some((0, 180, 0)));
+        assert_eq!(version("codex-cli 0.150.0-alpha.3"), Some((0, 150, 0)));
+        assert_eq!(version("2.1.357 (Claude Code)"), Some((2, 1, 357)));
+        assert_eq!(version("command not found"), None);
+        assert!(has_tools(Provider::OpenAi) && has_tools(Provider::Ollama));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_a_new_enough_program_gets_tools() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        for (provider, printed, tools) in [
+            (Provider::ChatGptPlan, "codex-cli 0.149.9", false),
+            (Provider::ChatGptPlan, "codex-cli 0.150.0", true),
+            (Provider::ClaudePlan, "2.1.247 (Claude Code)", false),
+            (Provider::ClaudePlan, "2.1.248 (Claude Code)", true),
+            (Provider::ClaudePlan, "oops", false),
+        ] {
+            let path = directory.path().join(printed.replace(' ', "_"));
+            std::fs::write(&path, format!("#!/bin/sh\necho '{printed}'\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(check_version(provider, path).await, tools, "{printed}");
+        }
+        assert!(!check_version(Provider::ClaudePlan, directory.path().join("missing")).await);
     }
 }

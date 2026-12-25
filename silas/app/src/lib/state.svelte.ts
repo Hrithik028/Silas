@@ -659,6 +659,11 @@ class AppStore {
     return this.providers.find((p) => p.provider === id);
   }
 
+  /** Whether a bot on this connection can use tools; true until the provider's status is known. */
+  usesTools(id: ProviderId): boolean {
+    return this.providerStatus(id)?.tools !== false;
+  }
+
   toast(text: string, tone: "ok" | "warn" = "ok") {
     const id = ++this.toastSeq;
     this.toasts.push({ id, text, tone });

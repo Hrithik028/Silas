@@ -157,14 +157,14 @@ fn model_turn(proto: Proto, text: &str, calls: &[Call]) -> (u16, String, Vec<u8>
     (200, content_type.into(), body.into_bytes())
 }
 
-struct Host {
+pub(super) struct Host {
     calls: Mutex<Vec<ToolCall>>,
     output: String,
     browser: bool,
 }
 
 impl Host {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self { calls: Mutex::new(Vec::new()), output: String::new(), browser: false }
     }
 
@@ -172,7 +172,7 @@ impl Host {
         Self { browser: true, ..Self::new() }
     }
 
-    fn called(&self) -> Vec<String> {
+    pub(super) fn called(&self) -> Vec<String> {
         self.calls.lock().unwrap().iter().map(|call| format!("{}{}", call.name, call.arguments)).collect()
     }
 }
@@ -203,17 +203,17 @@ impl ToolHost for Host {
     }
 }
 
-struct Answer {
+pub(super) struct Answer {
     approve: bool,
     asked: Mutex<Vec<String>>,
 }
 
 impl Answer {
-    fn new(approve: bool) -> Self {
+    pub(super) fn new(approve: bool) -> Self {
         Self { approve, asked: Mutex::new(Vec::new()) }
     }
 
-    fn asked(&self) -> Vec<String> {
+    pub(super) fn asked(&self) -> Vec<String> {
         self.asked.lock().unwrap().clone()
     }
 }
@@ -227,7 +227,7 @@ impl Approver for Answer {
     }
 }
 
-fn history() -> Vec<Message> {
+pub(super) fn history() -> Vec<Message> {
     vec![Message { role: "user".into(), text: "Find the report".into(), ..Message::default() }]
 }
 
@@ -239,12 +239,12 @@ struct Outcome {
 }
 
 #[derive(Default)]
-struct Late {
+pub(super) struct Late {
     waiting: Mutex<Vec<Message>>,
 }
 
 impl Late {
-    fn send(&self, text: &str) {
+    pub(super) fn send(&self, text: &str) {
         self.waiting.lock().unwrap().push(Message { role: "user".into(), text: text.into(), ..Message::default() });
     }
 }

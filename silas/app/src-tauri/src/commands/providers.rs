@@ -33,6 +33,8 @@ pub struct ProviderStatus {
     client: Option<&'static str>,
     client_install_url: Option<&'static str>,
     available: bool,
+    /// False when a subscription's program is missing or too old for tools.
+    tools: bool,
 }
 
 fn kind(provider: Provider) -> &'static str {
@@ -68,13 +70,15 @@ async fn status(state: &AppState, provider: Provider, running: bool) -> Provider
         client,
         client_install_url,
         available,
+        tools: subscription::has_tools(provider),
     }
 }
 
 #[tauri::command]
 pub async fn providers_status(shared: State<'_, Shared>) -> Res<Vec<ProviderStatus>> {
     let state = shared.get()?;
-    let (ollama, lm_studio) = tokio::join!(models::local_server_running(Provider::Ollama), models::local_server_running(Provider::LmStudio));
+    let (ollama, lm_studio, ()) =
+        tokio::join!(models::local_server_running(Provider::Ollama), models::local_server_running(Provider::LmStudio), subscription::check_tools(ALL));
     let mut out = Vec::with_capacity(ALL.len());
     for provider in ALL {
         let running = match provider {
@@ -138,6 +142,7 @@ pub async fn subscription_check(provider: Provider) -> Res<CheckOutcome> {
     if !provider.is_plan() {
         return Err("Select a subscription provider.".into());
     }
+    subscription::check_tools_now(provider).await;
     Ok(match subscription::check_login(provider).await {
         Ok(()) => CheckOutcome::ok(format!("Connected through {}.", client_name(provider))),
         Err(error) => CheckOutcome::failed(text(error)),

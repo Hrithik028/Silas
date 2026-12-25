@@ -4385,14 +4385,18 @@ version = "0.20.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "axum",
  "base64 0.22.1",
  "keyring",
+ "process-wrap",
  "reqwest 0.12.28",
+ "rmcp",
  "serde",
  "serde_json",
  "silas-core",
  "tempfile",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
