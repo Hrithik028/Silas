@@ -116,7 +116,7 @@ fn version(output: &str) -> Option<Version> {
 
 async fn check_version(provider: Provider, path: PathBuf) -> bool {
     let read = async {
-        let mut command = Command::new(&path);
+        let mut command = plan_command(&path);
         command.arg("--version");
         let dir = tempfile::tempdir()?;
         run(command, dir.path(), &[], LOGIN_LIMIT, |_| Ok(())).await
