@@ -10,4 +10,5 @@ start)
   setsid dbus-run-session $GITHUB_WORKSPACE/silas/target/debug/silas > $RUNNER_TEMP/pc.log 2>&1 &
   ;;
 code) c 291 817; c 1020 140; c 1060 597; import -window root $RUNNER_TEMP/out/pc-phones.png; zbarimg -q --raw $RUNNER_TEMP/out/pc-phones.png 2>/dev/null | grep pair= ;;
+away) (setsid xclock >/dev/null 2>&1 &); sleep 2; xdotool windowfocus $(xdotool search --class xclock | tail -1); sleep 1; xdotool getwindowfocus getwindowname ;;
 esac

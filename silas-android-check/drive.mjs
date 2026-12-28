@@ -49,15 +49,16 @@ await step("chat", async () => {
 });
 await step("alert", async () => {
   await fill("Message Nova", "Count slowly please"); await press("^Send$"); await wait(1000); adb("input keyevent KEYCODE_HOME");
-  ok("reply alert", await until(() => /Nova replied/.test(notes()), 60)); adb("cmd statusbar expand-notifications"); await wait(2000); shot("05-alert"); ok("alert tapped", await tap(/Nova replied/)); await wait(3000); shot("06-opened-from-alert"); await see("counting counting", MAIN); ok("chat open and caught up", true);
+  ok("reply alert", await until(() => /Nova replied/.test(notes()), 60)); adb("cmd statusbar expand-notifications"); await until(() => /Nova replied/.test(dump()), 15); shot("05-alert"); ok("alert tapped", await tap(/Nova replied/)); await wait(3000); shot("06-opened-from-alert"); await see("counting counting", MAIN); ok("chat open and caught up", true);
 });
 await step("pc-alert", async () => {
+  console.log("pc focus", sh("DISPLAY=:77 bash silas-android-check/pc.sh away"));
   adb("input keyevent KEYCODE_HOME"); await wait(1000); const quill = (await pc("workspace_load")).bots.find((b) => b.name === "Quill"); const chat = await pc("chat_create", { botId: quill.id, group: false });
   console.log(JSON.stringify(await pc("message_send", { chatId: chat.id, text: "Hi there", attachments: [], replyTo: null })).slice(0, 200)); ok("alert for a chat used elsewhere", await until(() => /Quill replied/.test(notes()), 20));
-  await pc("message_send", { chatId: chat.id, text: "Write my resume", attachments: [], replyTo: null }); ok("alert to approve", await until(() => /Quill needs your OK/.test(notes()), 20));
-  adb("cmd statusbar expand-notifications"); await wait(1500); shot("06b-approve"); await tap(/needs your OK/); await wait(3000); shot("06c-approve-chat");
+  await pc("message_send", { chatId: chat.id, text: "Please make a newchat", attachments: [], replyTo: null }); ok("alert to approve", await until(() => /Quill needs your OK/.test(notes()), 20));
+  adb("cmd statusbar expand-notifications"); await until(() => /needs your OK/.test(dump()), 15); shot("06b-approve"); await tap(/needs your OK/); await wait(3000); shot("06c-approve-chat");
 });
-await step("back", async () => { open(); await wait(1500); adb("input keyevent KEYCODE_BACK"); await wait(800); shot("07-back-to-list"); await see("^New chat$", "button", 5); ok("list", true); adb("input keyevent KEYCODE_BACK"); await wait(1500); ok("left the app", !adb("dumpsys window | grep mCurrentFocus").includes(pkg)); open(); await wait(1000); });
+await step("back", async () => { open(); await wait(2500); if (/mInputShown=true/.test(adb("dumpsys input_method"))) { adb("input keyevent KEYCODE_BACK"); await wait(1000); } adb("input keyevent KEYCODE_BACK"); await wait(1000); shot("07-back-to-list"); await see("^New chat$", "button", 5); ok("list", true); adb("input keyevent KEYCODE_BACK"); await wait(1500); ok("left the app", !adb("dumpsys window | grep mCurrentFocus").includes(pkg)); open(); await wait(1000); });
 await step("attach", async () => { await press("Nova", ROW); await press("^Add$"); await press("^Attach file$"); await wait(3000); shot("08-file-picker"); adb("input keyevent KEYCODE_BACK"); await wait(1500); ok("app back after picker", adb("dumpsys window | grep mCurrentFocus").includes(pkg)); adb("input keyevent KEYCODE_BACK"); await wait(500); });
 await step("offline", async () => {
   sh("pkill -x silas"); await see("Can't reach your computer"); ok("says it can't reach", true); shot("09-offline");
@@ -67,11 +68,11 @@ await step("new-address", async () => {
   adb(`am force-stop ${pkg}`); const f = `/data/data/${pkg}/shared_prefs/silas.xml`;
   adb(`run-as ${pkg} sed -i 's#http://[0-9.]*:8740#http://10.0.2.77:8740#' ${f}`); console.log(adb(`run-as ${pkg} grep address ${f}`)); open(); await page();
   const found = await until(() => /10\.0\.2\.2:8740/.test(adb(`run-as ${pkg} cat ${f}`)), 60); ok("found the computer again", found); if (!found) console.log(adb("ip addr"));
-  await until(async () => { if (await js(`!!q("^Try again$", "button")`)) await press("^Try again$"); return js(`!!q("Nova", ${JSON.stringify(ROW)})`); }, 30); await wait(1500); shot("10-found-again");
+  await see("Nova", ROW, 30); ok("opened by itself", true); await wait(1500); shot("10-found-again");
 });
 await step("settings", async () => { await press("^Settings", ".foot button"); await press("^This phone", "[role=tab]"); await wait(800); shot("11-this-phone"); });
 await step("update", async () => {
-  await press("^Check now$"); await see("Version 0.90.1 is ready"); await press("^Update$", "button", true); await wait(2500); shot("12-allow-installs");
+  if (!(await js(`!!q("^Update$", "button")`))) await press("^Check now$"); await see("Version 0.90.1 is ready"); await press("^Update$", "button", true); await wait(2500); shot("12-allow-installs");
   adb(`appops set ${pkg} REQUEST_INSTALL_PACKAGES allow`); await wait(1500); open(); await wait(2000); await page();
   if (!(await js(`!!q("^This phone", "[role=tab]")`))) { await press("^Settings", ".foot button"); } await press("^This phone", "[role=tab]"); if (!(await js(`!!q("^Update$", "button")`))) await press("^Check now$");
   await press("^Update$", "button", true); await wait(5000); shot("13-installing"); console.log("asked", await tap(/^(Update|Install)\|/i, 12));

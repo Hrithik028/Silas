@@ -5,6 +5,7 @@ LOG = open(sys.argv[1], "a", buffering=1)
 PLAN = [("remember", "memory_save", {"title": "Mac check code", "body": "The Mac check code is MAPLE-42."}),
         ("webpage", "browser_open", {"url": "http://127.0.0.1:8123/"}),
         ("resume", "create_document", {"path": "Mac check/Sample resume", "content": "# Alex Smith\nalex@example.com\n\n## Experience\n### Analyst | 2020 - 2024\n- Built reports"}),
+        ("newchat", "create_chat", {"title": "Trip plans", "bot": "Quill"}),
         ("folder", "files_list", {})]
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
