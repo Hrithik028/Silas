@@ -32,6 +32,8 @@ final class AlertRules {
 
     /** A reply here and the computer's own alert about it arrive together. */
     private static final long SAME_MS = 4_000;
+    /** How both the computer and this phone end the title of an alert for a waiting step. */
+    private static final String NEEDS_YOU = " needs your OK";
 
     private final Names names;
     private final LongSupplier clock;
@@ -53,7 +55,7 @@ final class AlertRules {
         Alert alert = read(json);
         if (alert == null) return null;
         long now = clock.getAsLong();
-        Long before = told.put(alert.chatId, now);
+        Long before = told.put(alert.chatId + (alert.title.endsWith(NEEDS_YOU) ? NEEDS_YOU : ""), now);
         return before != null && now - before < SAME_MS ? null : alert;
     }
 
@@ -76,7 +78,7 @@ final class AlertRules {
                 case "reply:error":
                     return asked.remove(chatId) ? new Alert(chatId, "A reply didn't finish", plain(payload.optString("error"))) : null;
                 case "approval:request":
-                    return asked.contains(chatId) ? new Alert(chatId, name(payload) + " needs your OK", "Open Silas to answer.") : null;
+                    return asked.contains(chatId) ? new Alert(chatId, name(payload) + NEEDS_YOU, "Open Silas to answer.") : null;
                 default:
                     return null;
             }

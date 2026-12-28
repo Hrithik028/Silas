@@ -34,6 +34,12 @@ public class AlertRulesTest {
     }
 
     @Test
+    public void aStepWaitingRightAfterAReplyStillAlerts() {
+        assertNotNull(rules.from(TOLD));
+        assertNotNull(rules.from(TOLD.replace("replied", "needs your OK")));
+    }
+
+    @Test
     public void aStepWaitingForThePersonAlerts() {
         String ask = "{\"event\":\"approval:request\",\"payload\":{\"chatId\":\"c1\",\"botId\":\"b9\"}}";
         assertNull(rules.from(ask));
