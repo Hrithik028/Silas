@@ -90,7 +90,7 @@ jobs:
               -f tag_name="$TAG" \
               -f target_commitish="$GITHUB_SHA" \
               -f name="Silas $VERSION" \
-              -f body="Installers for Windows (NSIS), macOS (universal dmg) and Linux (AppImage, deb). Silas installs this version itself from its update banner; the installers are only for a first install. The builds are not code-signed yet." \
+              -f body="Installers for Windows (NSIS), macOS (universal dmg) and Linux (AppImage, deb), and the phone app for Android (apk). Silas installs this version itself from its update banner; the installers are only for a first install. The builds are not code-signed yet." \
               -F draft=true \
               -F prerelease=false \
               --jq .id)"
@@ -168,12 +168,24 @@ jobs:
           # hdiutil on GitHub's macOS 15 runners sometimes can't eject the new disk image ("Resource busy").
           retryAttempts: ${{ runner.os == 'macOS' && 2 || 0 }}
 
+  android:
+    name: Android
+    needs: [version, draft]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/silas-android.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      release-id: ${{ needs.draft.outputs.release-id }}
+    secrets:
+      SILAS_UPDATER_PRIVATE_KEY: ${{ secrets.SILAS_UPDATER_PRIVATE_KEY }}
+
   # Silas reads latest.json from the release, which GitHub serves only once the release is published.
   # GitHub's hosted macOS runners are sometimes never assigned, so a missing macOS build alone does not
   # hold back the Windows update.
   publish:
     name: Publish release
-    needs: [draft, build]
+    needs: [draft, build, android]
     if: ${{ always() && needs.draft.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
@@ -182,6 +194,7 @@ jobs:
       - env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_ID: ${{ needs.draft.outputs.release-id }}
+          ANDROID: ${{ needs.android.result }}
         run: |
           asset="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets" --paginate --jq '.[] | select(.name == "latest.json") | .id' | head -n 1)"
           if [ -z "$asset" ]; then
@@ -197,4 +210,5 @@ jobs:
           for platform in linux-x86_64 darwin-aarch64 darwin-x86_64; do
             grep -qx "$platform" <<<"$platforms" || echo "::warning::No $platform build in this release."
           done
+          [ "$ANDROID" = "success" ] || echo "::warning::No Android app in this release."
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F draft=false --jq .html_url

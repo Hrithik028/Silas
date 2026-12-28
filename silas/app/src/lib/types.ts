@@ -782,6 +782,9 @@ export interface RemoteStatus {
   codeExpiresAt: number | null;
   /** An SVG QR code that opens Silas on a phone and pairs it with the current code. */
   qrSvg: string | null;
+  appUrl: string;
+  /** An SVG QR code that downloads the Android app. */
+  appQrSvg: string | null;
   devices: RemoteDevice[];
   error: string | null;
 }

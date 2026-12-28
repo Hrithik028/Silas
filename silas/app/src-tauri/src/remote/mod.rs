@@ -13,6 +13,9 @@ use tokio::sync::{broadcast, oneshot};
 use crate::state::{lock, now_ms, Res};
 use devices::{Code, Device, PairError, Saved};
 
+/// The Android app of the newest release.
+const APP_URL: &str = "https://github.com/Hrithik028/Silas/releases/latest/download/Silas-android.apk";
+
 /// Phones and tablets on the same network use Silas through this computer.
 pub struct Remote {
     data_dir: PathBuf,
@@ -47,6 +50,9 @@ pub struct RemoteStatus {
     pub code_expires_at: Option<i64>,
     /// An SVG QR code that opens Silas on a phone and pairs it with the current code.
     pub qr_svg: Option<String>,
+    pub app_url: &'static str,
+    /// An SVG QR code that downloads the Android app.
+    pub app_qr_svg: Option<String>,
     pub devices: Vec<DeviceView>,
     pub error: Option<String>,
 }
@@ -81,6 +87,8 @@ impl Remote {
             code: inner.code.as_ref().map(|c| c.code.clone()),
             code_expires_at: inner.code.as_ref().map(|c| c.expires_at),
             qr_svg,
+            app_url: APP_URL,
+            app_qr_svg: qr(APP_URL),
             devices: inner
                 .saved
                 .devices
@@ -124,6 +132,18 @@ impl Remote {
         true
     }
 
+    /// One proof for each paired device, so the device that sent the nonce can find its own.
+    fn proofs(&self, nonce: &str) -> Option<Vec<String>> {
+        let inner = lock(&self.inner);
+        devices::is_nonce(nonce).then(|| inner.saved.devices.iter().map(|d| devices::proof(&d.token_hash, nonce)).collect())
+    }
+
+    fn send(&self, event: &str, payload: &str) {
+        if self.events.receiver_count() > 0 {
+            let _ = self.events.send(Arc::from(format!("{{\"event\":{},\"payload\":{payload}}}", serde_json::Value::from(event))));
+        }
+    }
+
     fn stop(&self) {
         if let Some(stop) = lock(&self.inner).running.take() {
             let _ = stop.send(());
@@ -164,18 +184,53 @@ fn start(app: &AppHandle) {
     });
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Alert<'a> {
+    chat_id: &'a str,
+    title: &'a str,
+    body: String,
+}
+
+/// Tells paired phones with the Silas app about something in a chat, unless the person is looking at Silas here.
+pub fn alert(app: &AppHandle, chat_id: &str, title: &str, text: &str) {
+    let looking = app.get_window(crate::MAIN_WEBVIEW).is_some_and(|window| window.is_focused().unwrap_or(false));
+    if looking {
+        return;
+    }
+    let alert = Alert { chat_id, title, body: crate::routines::run::clip(text, 300) };
+    if let Ok(payload) = serde_json::to_string(&alert) {
+        app.state::<Remote>().send("phone:alert", &payload);
+    }
+}
+
+/// The chat, title and text of the alert for a step that waits for the person.
+fn approval_alert(app: &AppHandle, payload: &str) -> Option<(String, String, String)> {
+    let request: serde_json::Value = serde_json::from_str(payload).ok()?;
+    let field = |name: &str| request.get(name).and_then(serde_json::Value::as_str);
+    let state = app.state::<crate::state::Shared>().get().ok()?;
+    let bot = state.ws().bots.iter().find(|b| Some(b.id.as_str()) == field("botId")).map_or_else(|| "A bot".to_owned(), |b| b.name.clone());
+    let site = request.pointer("/signIn/site").and_then(serde_json::Value::as_str);
+    let body = match site {
+        Some(site) => format!("Sign in to {site} on your computer."),
+        None => format!("Wants to use {}.", field("tool")?.replace("__", " ").replace('_', " ")),
+    };
+    Some((field("chatId")?.to_owned(), format!("{bot} needs your OK"), body))
+}
+
 /// Forwards the window's events to paired devices and opens the server if the person turned it on.
 pub fn setup(app: &AppHandle) {
     let remote = app.state::<Remote>();
     for &name in dispatch::EVENTS {
-        let events = remote.events.clone();
-        app.listen_any(name, move |event| {
-            if events.receiver_count() > 0 {
-                let line = format!("{{\"event\":{},\"payload\":{}}}", serde_json::Value::from(name), event.payload());
-                let _ = events.send(Arc::from(line));
-            }
-        });
+        let handle = app.clone();
+        app.listen_any(name, move |event| handle.state::<Remote>().send(name, event.payload()));
     }
+    let handle = app.clone();
+    app.listen_any("approval:request", move |event| {
+        if let Some((chat_id, title, body)) = approval_alert(&handle, event.payload()) {
+            alert(&handle, &chat_id, &title, &body);
+        }
+    });
     if lock(&remote.inner).saved.enabled {
         start(app);
     }
@@ -255,5 +310,17 @@ mod tests {
         let svg = qr("http://192.168.1.20:8740/#pair=123456").unwrap();
         assert!(svg.starts_with("<?xml") || svg.starts_with("<svg"));
         assert!(svg.contains("<svg"));
+    }
+
+    #[test]
+    fn a_paired_device_finds_its_computer_by_its_proof() {
+        let dir = tempfile::tempdir().unwrap();
+        let remote = Remote::at(dir.path().to_path_buf());
+        lock(&remote.inner).code = Some(devices::new_code(now_ms()));
+        let code = lock(&remote.inner).code.clone().unwrap().code;
+        let token = remote.pair(&code, "Phone").unwrap();
+        let nonce = "0123456789abcdef0123456789abcdef";
+        assert_eq!(remote.proofs(nonce).unwrap(), [devices::proof(&devices::hash(&token), nonce)]);
+        assert!(remote.proofs("short").is_none());
     }
 }

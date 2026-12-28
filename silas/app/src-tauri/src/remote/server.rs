@@ -2,7 +2,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -20,6 +20,7 @@ const PAGE_CSP: &str = "default-src 'self'; img-src 'self' data: blob:; style-sr
 pub async fn serve(app: AppHandle, port: u16, stop: oneshot::Receiver<()>) -> std::io::Result<()> {
     let listener = tokio::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port))).await?;
     let router = Router::new()
+        .route("/api/hello", get(hello))
         .route("/api/pair", post(pair))
         .route("/api/invoke/{command}", post(invoke))
         .route("/api/events", get(events))
@@ -43,6 +44,21 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
 fn signed_in(app: &AppHandle, headers: &HeaderMap) -> Option<String> {
     let token = bearer(headers)?;
     app.state::<Remote>().knows(token).then(|| token.to_owned())
+}
+
+#[derive(Deserialize)]
+struct HelloQuery {
+    #[serde(default)]
+    nonce: String,
+}
+
+/// Lets a paired phone find this computer again after its address changed. Security invariant: a proof
+/// shows this computer knows the phone's token without giving the token or its hash away.
+async fn hello(State(app): State<AppHandle>, Query(query): Query<HelloQuery>) -> Response {
+    match app.state::<Remote>().proofs(&query.nonce) {
+        Some(proofs) => (StatusCode::OK, [(header::CACHE_CONTROL, "no-store")], Json(json!({ "app": "silas", "proofs": proofs }))).into_response(),
+        None => error(StatusCode::BAD_REQUEST, "Bad nonce"),
+    }
 }
 
 #[derive(Deserialize)]

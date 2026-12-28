@@ -39,7 +39,7 @@
 
 <h2>Phones and tablets</h2>
 <p class="lede">
-  Use Silas from your phone or tablet while this computer runs it. Your bots, chats, sign-ins and routines stay here; the phone
+  Use Silas from your phone or tablet with the Silas app for Android, or a browser, while this computer runs it. Your bots, chats, sign-ins and routines stay here; the phone
   is a screen for them.
 </p>
 
@@ -63,16 +63,35 @@
 {#if status?.enabled && status.running}
   <section class="panel">
     <div class="pair">
+      <div class="qr small" aria-hidden="true">
+        {#if status.appQrSvg}{@html status.appQrSvg}{/if}
+      </div>
+      <div class="how">
+        <strong>1. Get the Silas app for Android</strong>
+        <p class="note">
+          Scan this code with your phone's camera to download the app, then open the download. Android asks you to allow
+          installs from your browser the first time. After that, the app updates itself.
+        </p>
+        <p class="note">On an iPhone or iPad, skip this and use the browser.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="pair">
       {#if status.code}
         <div class="qr" aria-hidden="true">
           {#if status.qrSvg}{@html status.qrSvg}{/if}
         </div>
         <div class="how">
-          <strong>Pair a phone or tablet</strong>
+          <strong>2. Pair it</strong>
           <ol>
             <li>Connect it to the same Wi-Fi as this computer.</li>
-            <li>Scan this code with its camera, or open {#if status.urls[0]}<span class="selectable mono">{status.urls[0]}</span>{:else}this computer's address{/if} in its browser and type the code.</li>
-            <li>In its browser menu, choose Add to Home Screen to open Silas like an app.</li>
+            <li>In the Silas app, tap Scan the pairing code and point it here.</li>
+            <li>
+              Without the app, scan this with the camera, or open {#if status.urls[0]}<span class="selectable mono">{status.urls[0]}</span>{:else}this
+              computer's address{/if} in the browser and type the code.
+            </li>
           </ol>
           <div class="code-row">
             <span class="code selectable">{status.code.slice(0, 3)} {status.code.slice(3)}</span>
@@ -161,6 +180,11 @@
     padding: 8px;
     border-radius: 14px;
     background: #fff;
+  }
+
+  .qr.small {
+    width: 116px;
+    height: 116px;
   }
 
   .qr :global(svg) {

@@ -32,7 +32,7 @@ import type {
 
 export type Scope = "bots" | "all" | "groups";
 export type PanelTab = "model" | "memory" | "skills" | "computer" | "library" | "activity" | "routines";
-export type SettingsTab = "providers" | "bots" | "vault" | "connectors" | "sandbox" | "move" | "phones" | "voice" | "appearance" | "updates";
+export type SettingsTab = "providers" | "bots" | "vault" | "connectors" | "sandbox" | "move" | "phones" | "voice" | "appearance" | "updates" | "phone";
 
 export interface ReplyState {
   botId: string | null;
@@ -91,6 +91,7 @@ class AppStore {
   /** A phone-sized window shows one screen at a time: the chat list, or what was picked in it. */
   compact = $state(false);
   listOpen = $state(true);
+  private openAtStart: string | null = null;
   settingsTab = $state<SettingsTab>("providers");
   settingsProvider = $state<ProviderId>("chat_gpt_plan");
   settingsBotId = $state<string | null>(null);
@@ -190,6 +191,8 @@ class AppStore {
       checkIns.start();
       voice.start();
       this.booted = true;
+      if (this.openAtStart) this.openChatById(this.openAtStart);
+      this.openAtStart = null;
     } catch (error) {
       this.bootError = errorText(error);
     }
@@ -500,6 +503,28 @@ class AppStore {
   backToChats() {
     this.view = "chats";
     this.listOpen = true;
+  }
+
+  /** One step back on a phone: closes what is on top, then the screen, down to the chat list. */
+  goBack(): boolean {
+    if (this.overlays > 0) {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      window.dispatchEvent(new MouseEvent("click"));
+    }
+    else if (this.view === "chats" && this.pageOpen) this.pageOpen = null;
+    else if (this.view === "chats" && this.paneOpen) this.paneOpen = false;
+    else if (this.view === "chats" && this.panelOpen) this.panelOpen = false;
+    else if (this.view !== "chats") this.backToChats();
+    else if (this.compact && !this.listOpen) this.listOpen = true;
+    else return false;
+    return true;
+  }
+
+  /** Opens the chat a notification is about, once the workspace is loaded. */
+  openChatById(chatId: string) {
+    const chat = this.chat(chatId);
+    if (chat) this.openChat(chat);
+    else if (!this.booted) this.openAtStart = chatId;
   }
 
   openPanel(tab: PanelTab) {

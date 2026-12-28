@@ -490,6 +490,7 @@ pub async fn reply_stop(shared: State<'_, Shared>, chat_id: String) -> Res<()> {
 #[tauri::command]
 pub async fn reply_notify(app: AppHandle, shared: State<'_, Shared>, chat_id: String, title: String, body: String) -> Res<()> {
     shared.get()?.telegram.alert(&app, &chat_id, &title, &body);
+    crate::remote::alert(&app, &chat_id, &title, &body);
     let note = crate::routines::run::Note { title: crate::routines::run::clip(&title, 80), body: crate::routines::run::clip(&body, 200) };
     crate::routines::run::notify(&app, &note);
     Ok(())

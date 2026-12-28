@@ -104,6 +104,15 @@ pub fn find_by_token<'a>(devices: &'a mut [Device], token: &str) -> Option<&'a m
     devices.iter_mut().find(|d| constant_eq(d.token_hash.as_bytes(), wanted.as_bytes()))
 }
 
+/// What a computer that paired a device answers to the nonce that device sends when it looks for it.
+pub fn proof(token_hash: &str, nonce: &str) -> String {
+    hash(&format!("silas-hello:{token_hash}:{nonce}"))
+}
+
+pub fn is_nonce(nonce: &str) -> bool {
+    nonce.len() == 32 && nonce.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,5 +154,14 @@ mod tests {
         saved.save(dir.path()).unwrap();
         assert_eq!(Saved::load(dir.path()), saved);
         assert!(!std::fs::read_to_string(file(dir.path())).unwrap().contains(&token));
+    }
+
+    /// The Android app computes the same proof; its ComputerTest checks this same value.
+    #[test]
+    fn a_proof_is_the_one_the_phone_app_expects() {
+        assert_eq!(proof(&hash("token"), "00112233445566778899aabbccddeeff"), "33ed3f15cc0bcad3147293ec3efd52d00538dcdb67fe72b4fe5364eaf5cc3fe4");
+        assert!(is_nonce("00112233445566778899aabbccddeeff"));
+        assert!(!is_nonce("0011"));
+        assert!(!is_nonce("00112233445566778899aabbccddee:f"));
     }
 }

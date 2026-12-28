@@ -18,6 +18,8 @@
   import BotAvatar from "./BotAvatar.svelte";
   import GroupAvatar from "./GroupAvatar.svelte";
   import Icon from "./Icon.svelte";
+  import { phone } from "../lib/phone.svelte";
+  import PhoneBanner from "./PhoneBanner.svelte";
   import UpdateBanner from "./UpdateBanner.svelte";
   import { routines } from "../lib/routines.svelte";
   import { onMount } from "svelte";
@@ -301,7 +303,7 @@
     {/if}
   </div>
 
-  <UpdateBanner />
+  {#if phone.active}<PhoneBanner />{:else}<UpdateBanner />{/if}
   <footer class="foot">
     <button class="me" onclick={() => app.openSettings("appearance")} title="Your profile">
       <span class="initial">{(app.profile?.displayName ?? "?").slice(0, 1).toUpperCase()}</span>

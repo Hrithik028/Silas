@@ -1,0 +1,110 @@
+name: Silas Android
+
+# Pull requests check and build the phone app; a release also signs it and adds it to its draft.
+on:
+  pull_request:
+    paths:
+      - "silas/android/**"
+      - "silas/app/src/lib/phone.svelte.ts"
+      - "silas/app/src/lib/remote.ts"
+      - "silas/scripts/android-key.py"
+      - ".github/workflows/silas-android.yml"
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      release-id:
+        required: true
+        type: string
+    secrets:
+      SILAS_UPDATER_PRIVATE_KEY:
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: silas-android-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build the phone app
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: silas
+    env:
+      SILAS_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: silas/pnpm-lock.yaml
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Build the screens
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --dir app build
+
+      - name: Test
+        working-directory: silas/android
+        run: ./gradlew --no-daemon testReleaseUnitTest lintRelease
+
+      # Pull requests sign with a key made from throwaway text, so they never see the real one.
+      - name: Make the signing key
+        env:
+          SILAS_UPDATER_PRIVATE_KEY: ${{ inputs.release-id && secrets.SILAS_UPDATER_PRIVATE_KEY || format('throwaway key for pull requests, never used for a release {0}', github.sha) }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/key"
+          "$RUNNER_TEMP/key/bin/pip" -q install cryptography==51.0.1
+          export SILAS_ANDROID_KEYSTORE_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$SILAS_ANDROID_KEYSTORE_PASSWORD"
+          "$RUNNER_TEMP/key/bin/python" scripts/android-key.py "$RUNNER_TEMP/silas.p12"
+          {
+            echo "SILAS_ANDROID_KEYSTORE=$RUNNER_TEMP/silas.p12"
+            echo "SILAS_ANDROID_KEYSTORE_PASSWORD=$SILAS_ANDROID_KEYSTORE_PASSWORD"
+          } >> "$GITHUB_ENV"
+
+      - name: Build and sign
+        working-directory: silas/android
+        run: |
+          ./gradlew --no-daemon assembleRelease
+          out=app/build/outputs/apk/release
+          apk="$RUNNER_TEMP/Silas-android.apk"
+          cp "$out/app-release.apk" "$apk"
+          "$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner" verify --print-certs "$apk"
+          jq --arg sha "$(sha256sum "$apk" | cut -d' ' -f1)" --argjson size "$(stat -c %s "$apk")" \
+            '.elements[0] | {version: .versionName, versionCode, sha256: $sha, size: $size}' "$out/output-metadata.json" \
+            | tee "$RUNNER_TEMP/silas-android.json"
+
+      - name: Add it to the release
+        if: inputs.release-id
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ inputs.release-id }}
+        run: |
+          release="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets"
+          for file in Silas-android.apk silas-android.json; do
+            # A second run of this job replaces what the first one added.
+            old="$(gh api "$release" --paginate --jq ".[] | select(.name == \"$file\") | .id")"
+            [ -z "$old" ] || gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$old"
+            gh api -X POST "https://uploads.github.com/$release?name=$file" \
+              -H "Content-Type: application/octet-stream" --input "$RUNNER_TEMP/$file" --jq .name
+          done

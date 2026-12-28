@@ -8,13 +8,16 @@
   import MoveIn from "./MoveIn.svelte";
   import Appearance from "./Appearance.svelte";
   import Phones from "./Phones.svelte";
+  import ThisPhone from "./ThisPhone.svelte";
   import Sandbox from "./Sandbox.svelte";
   import Voice from "./Voice.svelte";
   import Updates from "./Updates.svelte";
   import { updates } from "../../lib/updates.svelte";
+  import { phone } from "../../lib/phone.svelte";
   import { remote } from "../../lib/remote";
 
   const tabs: { id: SettingsTab; label: string; icon: IconName }[] = [
+    ...(phone.active ? [{ id: "phone" as const, label: "This phone", icon: "phone" as const }] : []),
     { id: "providers", label: "Providers", icon: "key" },
     { id: "bots", label: "Bot profiles", icon: "bot" },
     { id: "vault", label: "Vault", icon: "lock" },
@@ -40,7 +43,7 @@
       <button role="tab" aria-selected={app.settingsTab === tab.id} class:on={app.settingsTab === tab.id} onclick={() => (app.settingsTab = tab.id)}>
         <Icon name={tab.icon} size={15} />
         {tab.label}
-        {#if tab.id === "updates" && updates.overview?.latest}<span class="dot" aria-label="Update available"></span>{/if}
+        {#if (tab.id === "updates" && updates.overview?.latest) || (tab.id === "phone" && phone.state?.update)}<span class="dot" aria-label="Update available"></span>{/if}
       </button>
     {/each}
   </div>
@@ -60,6 +63,8 @@
         <MoveIn />
       {:else if app.settingsTab === "phones" && !remote.active}
         <Phones />
+      {:else if app.settingsTab === "phone" && phone.active}
+        <ThisPhone />
       {:else if app.settingsTab === "voice"}
         <Voice />
       {:else if app.settingsTab === "updates"}

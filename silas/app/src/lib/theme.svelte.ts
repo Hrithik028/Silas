@@ -1,3 +1,5 @@
+import { phone } from "./phone.svelte";
+
 export type ThemeChoice = "system" | "dark" | "light";
 
 const KEY = "silas.theme";
@@ -39,6 +41,7 @@ class ThemeStore {
 
   private apply() {
     document.documentElement.dataset.theme = this.resolved;
+    if (phone.active) void phone.call("theme", { light: this.resolved === "light" });
   }
 }
 

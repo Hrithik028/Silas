@@ -42,7 +42,7 @@ calamine = { version = "0.40.0", features = ["dates"] }
 pdf-extract = "0.12.1"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 base64 = "0.23.1"
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
 sha2 = "0.10"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }

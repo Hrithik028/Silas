@@ -1,5 +1,6 @@
 import "./app.css";
 import { mount } from "svelte";
+import { phone } from "./lib/phone.svelte";
 import { theme } from "./lib/theme.svelte";
 
 theme.init();
@@ -14,6 +15,18 @@ async function start() {
   }
   if (__SILAS_MOCK__) {
     await import("./mock/ipc");
+  } else if (phone.active) {
+    const { address } = await phone.load();
+    if (!address) {
+      const { default: Pair } = await import("./components/Pair.svelte");
+      target.replaceChildren();
+      mount(Pair, { target });
+      return;
+    }
+    const [{ connectApp }, { app }] = await Promise.all([import("./lib/remote"), import("./lib/state.svelte")]);
+    connectApp(() => app.resync());
+    phone.onBack = () => app.goBack();
+    phone.onChat = (chatId) => app.openChatById(chatId);
   } else if (!("__TAURI_INTERNALS__" in window)) {
     const { connect, storedToken } = await import("./lib/remote");
     const token = storedToken();

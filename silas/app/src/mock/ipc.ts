@@ -835,6 +835,8 @@ const remote = {
   code: null as string | null,
   codeExpiresAt: null as number | null,
   qrSvg: null as string | null,
+  appUrl: "https://github.com/Hrithik028/Silas/releases/latest/download/Silas-android.apk",
+  appQrSvg: drawnQr,
   devices: [{ id: "dev-1", name: "iPhone", pairedAt: minutes(60 * 30), lastSeenAt: minutes(12) }],
   error: null as string | null,
 };

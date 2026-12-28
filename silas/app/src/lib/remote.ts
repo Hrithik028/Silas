@@ -1,17 +1,23 @@
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { phone, PhoneError } from "./phone.svelte";
 
 const TOKEN_KEY = "silas.remote.token";
 
-/** True when these screens run in a phone or tablet browser, talking to Silas on a computer. */
+/** True when these screens run on a phone or tablet, in the Silas app or a browser, talking to Silas on a computer. */
 export const remote = { active: false };
+
+const ON_COMPUTER = "Open Silas on your computer to do this.";
 
 export function storedToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
 }
 
-export function forgetToken() {
+/** Forgets the computer this phone is paired with and shows the pairing screen. */
+export async function unpair() {
+  if (phone.active) await phone.attempt("forget");
   localStorage.removeItem(TOKEN_KEY);
+  location.reload();
 }
 
 function deviceName(): string {
@@ -34,10 +40,6 @@ export async function pair(code: string): Promise<void> {
   localStorage.setItem(TOKEN_KEY, body.token);
 }
 
-function signedOut() {
-  forgetToken();
-  location.reload();
-}
 
 async function call(token: string, cmd: string, args: unknown): Promise<unknown> {
   if (cmd.startsWith("plugin:opener|")) {
@@ -45,7 +47,7 @@ async function call(token: string, cmd: string, args: unknown): Promise<unknown>
     if (url && /^https?:\/\//i.test(url)) window.open(url, "_blank", "noopener");
     return null;
   }
-  if (cmd.startsWith("plugin:")) throw "Open Silas on your computer to do this.";
+  if (cmd.startsWith("plugin:")) throw ON_COMPUTER;
   let response: Response;
   try {
     response = await fetch(`/api/invoke/${encodeURIComponent(cmd)}`, {
@@ -56,7 +58,7 @@ async function call(token: string, cmd: string, args: unknown): Promise<unknown>
   } catch {
     throw "Can't reach Silas on your computer. Check that it's open and on the same Wi-Fi.";
   }
-  if (response.status === 401) signedOut();
+  if (response.status === 401) await unpair();
   const body = await response.json().catch(() => null);
   if (!response.ok) throw typeof body === "string" ? body : "Silas on your computer couldn't do that.";
   return body;
@@ -68,7 +70,7 @@ async function follow(token: string, onResync: () => void) {
   for (;;) {
     try {
       const response = await fetch("/api/events", { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
-      if (response.status === 401) return signedOut();
+      if (response.status === 401) return unpair();
       if (!response.ok || !response.body) throw new Error(String(response.status));
       if (dropped) onResync();
       delay = 1000;
@@ -104,4 +106,26 @@ export function connect(token: string, onResync: () => void) {
   mockWindows("main");
   mockIPC((cmd, args) => call(token, cmd, args), { shouldMockEvents: true });
   void follow(token, onResync);
+}
+
+async function callFromApp(cmd: string, args: unknown): Promise<unknown> {
+  if (cmd.startsWith("plugin:opener|")) return phone.call("openUrl", { url: (args as { url?: string })?.url ?? "" });
+  if (cmd.startsWith("plugin:")) throw ON_COMPUTER;
+  try {
+    return await phone.call("invoke", { cmd, args: args ?? {} });
+  } catch (error) {
+    if (error instanceof PhoneError && error.status === 401) await unpair();
+    throw error instanceof PhoneError ? error.text : error;
+  }
+}
+
+/** The same as `connect`, through the Silas app for Android, which holds the pairing and the connection. */
+export function connectApp(onResync: () => void) {
+  remote.active = true;
+  mockWindows("main");
+  mockIPC((cmd, args) => callFromApp(cmd, args), { shouldMockEvents: true });
+  phone.onEvent = (event, payload) => void emit(event, payload);
+  phone.onResync = onResync;
+  phone.onUnpaired = () => location.reload();
+  void phone.call("ready");
 }
