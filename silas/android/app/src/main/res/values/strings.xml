@@ -4,4 +4,7 @@
     <string name="channel_alerts">Alerts from your bots</string>
     <string name="channel_link">Connection to your computer</string>
     <string name="scan_prompt">Point at the pairing code in Silas on your computer</string>
+    <!-- These two replace the scanner library's own words. -->
+    <string name="zxing_app_name">Silas</string>
+    <string name="zxing_msg_camera_framework_bug">Silas couldn\'t open the camera. Close other apps that use it, or type the code instead.</string>
 </resources>
