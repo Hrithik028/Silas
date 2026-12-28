@@ -164,12 +164,24 @@ public final class MainActivity extends ComponentActivity implements Silas.Scree
     protected void onStart() {
         super.onStart();
         app.show(this);
-        app.alerts.clear();
         app.updater.checkDaily();
         LinkService.refresh(this);
         if (web != null) web.onResume();
         if (missed && app.link.connected()) missed();
         changed();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        app.inUse = true;
+        app.alerts.clear();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        app.inUse = false;
     }
 
     @Override

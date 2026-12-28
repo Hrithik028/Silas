@@ -26,8 +26,10 @@ public final class Silas extends Application {
     Alerts alerts;
     Link link;
     Updater updater;
-    /** Null while the person isn't looking at Silas. */
+    /** Null while Silas is in the background. Android can take seconds to say that it went there. */
     volatile Screen screen;
+    /** The person is using Silas right now, so nothing needs an alert. */
+    volatile boolean inUse;
 
     static Silas of(Context context) {
         return (Silas) context.getApplicationContext();

@@ -39,7 +39,7 @@ final class Alerts {
 
     void event(String json) {
         AlertRules.Alert alert = rules.from(json);
-        if (alert == null || app.screen != null || !app.saved.alerts()) return;
+        if (alert == null || app.inUse || !app.saved.alerts()) return;
         manager.notify(alert.chatId, ALERT, builder(CHANNEL, alert.chatId)
                 .setContentTitle(alert.title)
                 .setContentText(alert.body)
