@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { app } from "./lib/state.svelte";
   import { loadProgress } from "./lib/onboarding";
+  import { phone } from "./lib/phone.svelte";
   import { remote, unpair } from "./lib/remote";
   import { updates } from "./lib/updates.svelte";
   import Brand from "./components/Brand.svelte";
@@ -21,6 +22,10 @@
 
   $effect(() => {
     if (updates.restarting) return app.holdOverlay();
+  });
+
+  $effect(() => {
+    if (phone.state?.connected && app.bootError) void retry();
   });
 
   onMount(async () => {

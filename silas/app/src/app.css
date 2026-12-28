@@ -493,3 +493,10 @@ select.input {
     transition-duration: 0s !important;
   }
 }
+
+/* Android's web view draws styled scrollbars even while nothing scrolls. */
+@media (pointer: coarse) {
+  ::-webkit-scrollbar {
+    display: none;
+  }
+}

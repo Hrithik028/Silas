@@ -283,7 +283,7 @@ public final class MainActivity extends ComponentActivity implements Silas.Scree
                     break;
                 case "scan":
                     scanning = id;
-                    scanner.launch(new ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setPrompt(getString(R.string.scan_prompt)).setBeepEnabled(false).setOrientationLocked(false));
+                    scanner.launch(new ScanOptions().setCaptureActivity(ScanActivity.class).setDesiredBarcodeFormats(ScanOptions.QR_CODE).setPrompt(getString(R.string.scan_prompt)).setBeepEnabled(false).setOrientationLocked(false));
                     break;
                 case "pair":
                     background(reply, id, () -> pair(args.getString("address"), args.getString("code")));
