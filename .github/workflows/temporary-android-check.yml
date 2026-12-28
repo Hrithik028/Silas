@@ -55,8 +55,8 @@ jobs:
           arch: x86_64
           profile: pixel_7
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back virtualscene -no-snapshot
-          script: timeout 900 node silas-android-check/drive.mjs
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back emulated -no-snapshot
+          script: timeout 1200 node silas-android-check/drive.mjs
       - if: always()
         run: |
           tail -5 $RUNNER_TEMP/pc.log; cd $RUNNER_TEMP/out && for f in *.png; do convert $f -resize 420x\> -quality 60 s.jpg && base64 -w 4000 s.jpg | sed "s/^/IMG ${f%.png} /"; done

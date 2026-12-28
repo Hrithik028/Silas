@@ -31,9 +31,10 @@ await step("release-build-opens", async () => {
 console.log(sh(`adb install ${T}/old.apk`)); open(); await page();
 const SCAN = "^Scan the pairing code$", MAIN = ".main *", ROW = ".sidebar button";
 await step("scanner", async () => {
-  await press(SCAN); ok("camera asked", await tap(/While using the app|^Allow/i)); await wait(4000); shot("02-scanner"); adb("input keyevent KEYCODE_BACK"); await wait(1500); await see(SCAN, "button"); ok("back to pairing", true);
+  await press(SCAN); ok("camera asked", await tap(/While using the app/i, 40)); await wait(6000); shot("02-scanner"); if (!(await tap(/^OK\|/, 4))) adb("input keyevent KEYCODE_BACK"); await wait(1500); console.log("on top", adb("dumpsys window | grep mCurrentFocus")); await see(SCAN, "button"); ok("back to pairing", true);
 });
 await step("pair", async () => {
+  adb(`am force-stop ${pkg}`); open(); await page();
   const url = new URL(sh(`bash ${W}/silas-android-check/pc.sh code`).trim()); console.log("pc address", url.host);
   await press("^Type it instead$"); await fill("computer's address", "8.8.8.8"); await fill("Pairing code", "000000"); await press("^Connect$"); await see("only over your own network", "[role=alert]"); ok("public address refused", true); shot("02b-refused");
   await fill("computer's address", url.host); await fill("Pairing code", url.hash.slice(6)); await press("^Connect$");
@@ -42,7 +43,7 @@ await step("pair", async () => {
 });
 await step("chat", async () => {
   await press("Nova", ROW); await wait(1000); const at = await js(`((r) => [r.left + r.width / 2, r.top + 12, devicePixelRatio])(document.querySelector("textarea").getBoundingClientRect())`);
-  const [w, h] = /(\d+)x(\d+)/.exec(adb("wm size")).slice(1).map(Number); const inner = await js("innerHeight"); const bar = (h - inner * at[2]) * 0.6; console.log("geometry", w, h, inner, at, bar);
+  console.log(adb("wm size")); const [w, h] = /(\d+)x(\d+)/.exec(adb("wm size")).slice(1).map(Number); const inner = await js("innerHeight"); const bar = (h - inner * at[2]) * 0.6; console.log("geometry", w, h, inner, at, bar);
   adb(`input tap ${Math.round(at[0] * at[2])} ${Math.round(at[1] * at[2] + bar)}`); await wait(2500); adb("input text Hello%sfrom%sthe%skeyboard"); await wait(1500); shot("04a-typing"); ok("typed with the keyboard", /from the keyboard/.test(await js(`document.querySelector("textarea").value`)));
   ok("box above keyboard", (await js("innerHeight")) < inner * 0.8); await press("^Send$"); await see("Reply from the Mac", MAIN); await wait(800); shot("04-reply"); ok("reply shown", true);
 });
