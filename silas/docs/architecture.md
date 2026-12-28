@@ -416,3 +416,13 @@ New code goes in new files you own.
 - Reading aloud uses the voices of the device that shows Silas (`speechSynthesis`), so it also works on phones. Dictation
   does not: browsers give the microphone only to secure pages.
 - With `SILAS_SPEECH_TESTS` set, as in CI, the tests download the real program and model and transcribe a recording.
+
+# Android app
+
+- `silas/android` packs the front end's build in a web view and talks to the phone server (`app/remote`) itself, so the page
+  never holds the pairing token. See [its README](../android/README.md) for how it is put together, built and signed.
+- `remote::alert` sends `phone:alert` for replies, routine results, check-ins and waiting steps while the Silas window isn't
+  in front, the same moments as Telegram's alerts.
+- `GET /api/hello` proves to a paired phone that this is its computer, so the phone can look for a new address on the Wi-Fi
+  without sending its token.
+- Phones without the app can still use the browser.
