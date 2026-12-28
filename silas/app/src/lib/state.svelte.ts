@@ -190,8 +190,9 @@ class AppStore {
       void pages.start();
       checkIns.start();
       voice.start();
+      void this.loadApprovals();
       this.booted = true;
-      if (this.openAtStart) this.openChatById(this.openAtStart);
+      if (this.openAtStart) void this.openChatById(this.openAtStart);
       this.openAtStart = null;
     } catch (error) {
       this.bootError = errorText(error);
@@ -236,10 +237,7 @@ class AppStore {
       this.errors[chatId] = error;
       this.failed[chatId] = true;
     });
-    events.onApprovalRequest((request) => {
-      this.approvedArguments.set(request.callId, request.arguments);
-      this.approvals[request.chatId] = [...(this.approvals[request.chatId] ?? []), request];
-    });
+    events.onApprovalRequest((request) => this.addApproval(request));
     events.onAgentTool((event) => this.toolEvent(event));
     events.onBrowserStatus(({ chatId, status }) => {
       this.browser[chatId] = status;
@@ -339,6 +337,7 @@ class AppStore {
   /** After a phone or tablet lost its connection: events were missed, so start again from the saved state. */
   resync() {
     this.replies = {};
+    void this.loadApprovals();
     void pages.load();
     void checkIns.load();
     void this.reloadWorkspace();
@@ -357,6 +356,24 @@ class AppStore {
     delete this.approvals[chatId];
     for (const row of this.tools[chatId] ?? []) {
       if (row.phase === "started") row.phase = "stopped";
+    }
+  }
+
+  private addApproval(request: ApprovalRequest) {
+    const waiting = this.approvals[request.chatId] ?? [];
+    if (waiting.some((r) => r.requestId === request.requestId)) return;
+    this.approvedArguments.set(request.callId, request.arguments);
+    this.approvals[request.chatId] = [...waiting, request];
+  }
+
+  /** On a phone: the steps that began waiting before it connected or while it was away. */
+  private async loadApprovals() {
+    if (!remote.active) return;
+    this.approvals = {};
+    try {
+      for (const request of await api.approvalsOpen()) this.addApproval(request);
+    } catch {
+      // A Silas on the computer from before this command; new steps still arrive as events.
     }
   }
 
@@ -521,10 +538,14 @@ class AppStore {
   }
 
   /** Opens the chat a notification is about, once the workspace is loaded. */
-  openChatById(chatId: string) {
+  async openChatById(chatId: string) {
+    if (!this.booted) {
+      this.openAtStart = chatId;
+      return;
+    }
+    if (!this.chat(chatId)) await this.reloadWorkspace();
     const chat = this.chat(chatId);
     if (chat) this.openChat(chat);
-    else if (!this.booted) this.openAtStart = chatId;
   }
 
   openPanel(tab: PanelTab) {

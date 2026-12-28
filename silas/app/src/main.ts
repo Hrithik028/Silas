@@ -26,7 +26,7 @@ async function start() {
     const [{ connectApp }, { app }] = await Promise.all([import("./lib/remote"), import("./lib/state.svelte")]);
     connectApp(() => app.resync());
     phone.onBack = () => app.goBack();
-    phone.onChat = (chatId) => app.openChatById(chatId);
+    phone.onChat = (chatId) => void app.openChatById(chatId);
   } else if (!("__TAURI_INTERNALS__" in window)) {
     const { connect, storedToken } = await import("./lib/remote");
     const token = storedToken();

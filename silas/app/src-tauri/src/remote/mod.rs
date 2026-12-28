@@ -204,12 +204,28 @@ pub fn alert(app: &AppHandle, chat_id: &str, title: &str, text: &str) {
     }
 }
 
+fn bot_name(app: &AppHandle, id: &str) -> Option<String> {
+    let state = app.state::<crate::state::Shared>().get().ok()?;
+    let name = state.ws().bots.iter().find(|b| b.id == id).map(|b| b.name.clone());
+    name
+}
+
+/// The chat, title and text of the alert for a bot's finished reply.
+fn reply_alert(app: &AppHandle, payload: &str) -> Option<(String, String, String)> {
+    let done: serde_json::Value = serde_json::from_str(payload).ok()?;
+    let text = |at: &str| done.pointer(at).and_then(serde_json::Value::as_str);
+    if done.get("more")?.as_bool()? {
+        return None;
+    }
+    let bot = bot_name(app, text("/botId")?)?;
+    Some((text("/chatId")?.to_owned(), format!("{bot} replied"), text("/message/text")?.to_owned()))
+}
+
 /// The chat, title and text of the alert for a step that waits for the person.
 fn approval_alert(app: &AppHandle, payload: &str) -> Option<(String, String, String)> {
     let request: serde_json::Value = serde_json::from_str(payload).ok()?;
     let field = |name: &str| request.get(name).and_then(serde_json::Value::as_str);
-    let state = app.state::<crate::state::Shared>().get().ok()?;
-    let bot = state.ws().bots.iter().find(|b| Some(b.id.as_str()) == field("botId")).map_or_else(|| "A bot".to_owned(), |b| b.name.clone());
+    let bot = field("botId").and_then(|id| bot_name(app, id)).unwrap_or_else(|| "A bot".to_owned());
     let site = request.pointer("/signIn/site").and_then(serde_json::Value::as_str);
     let body = match site {
         Some(site) => format!("Sign in to {site} on your computer."),
@@ -225,12 +241,14 @@ pub fn setup(app: &AppHandle) {
         let handle = app.clone();
         app.listen_any(name, move |event| handle.state::<Remote>().send(name, event.payload()));
     }
-    let handle = app.clone();
-    app.listen_any("approval:request", move |event| {
-        if let Some((chat_id, title, body)) = approval_alert(&handle, event.payload()) {
-            alert(&handle, &chat_id, &title, &body);
-        }
-    });
+    for (name, read) in [("approval:request", approval_alert as fn(&AppHandle, &str) -> Option<(String, String, String)>), ("reply:done", reply_alert)] {
+        let handle = app.clone();
+        app.listen_any(name, move |event| {
+            if let Some((chat_id, title, body)) = read(&handle, event.payload()) {
+                alert(&handle, &chat_id, &title, &body);
+            }
+        });
+    }
     if lock(&remote.inner).saved.enabled {
         start(app);
     }

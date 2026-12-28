@@ -28,6 +28,8 @@ struct Waiting {
 #[derive(Default)]
 pub struct Approvals {
     waiting: Mutex<HashMap<String, Waiting>>,
+    /// What the person was asked, for a phone that connects or comes back while a step waits.
+    asked: Mutex<Vec<ApprovalRequest>>,
     /// Calls whose sign-in the person did on the page instead, by call id.
     by_hand: Mutex<HashSet<String>>,
 }
@@ -39,6 +41,19 @@ impl Approvals {
         let waiting = Waiting { chat_id: chat_id.to_owned(), bot_id: bot_id.to_owned(), call_id: call_id.to_owned(), pc_only, sign_in, rule, answer };
         lock(&self.waiting).insert(request_id.clone(), waiting);
         (request_id, receiver)
+    }
+
+    /// The questions still waiting for an answer, oldest first.
+    pub fn open(&self) -> Vec<ApprovalRequest> {
+        let waiting = lock(&self.waiting);
+        let mut asked = lock(&self.asked);
+        asked.retain(|request| waiting.contains_key(&request.request_id));
+        asked.clone()
+    }
+
+    fn asked(&self, request: ApprovalRequest) {
+        self.open();
+        lock(&self.asked).push(request);
     }
 
     /// Answers a request. Returns the bot and the rule that “Always allow” would save for it.
@@ -158,7 +173,7 @@ impl Approver for AppApprover {
         let about = self.apps.as_ref().and_then(|apps| apps.about(call));
         let pc_only = sign_in.is_some() || about.as_ref().is_some_and(|about| about.allow);
         let (request_id, answer) = self.approvals.ask(&self.chat_id, &self.bot_id, &call.id, pc_only, sign_in.clone(), rule.clone());
-        (self.notify)(ApprovalRequest {
+        let request = ApprovalRequest {
             request_id,
             call_id: call.id.clone(),
             chat_id: self.chat_id.clone(),
@@ -169,7 +184,9 @@ impl Approver for AppApprover {
             about,
             sign_in,
             rule,
-        });
+        };
+        self.approvals.asked(request.clone());
+        (self.notify)(request);
         answer.await.unwrap_or(false)
     }
 }
@@ -229,9 +246,12 @@ mod tests {
         let second = tokio::spawn(async move { other.approve(&call2, &spec2).await });
         stopped_requests.recv().await.unwrap();
         let kept = other_requests.recv().await.unwrap();
+        assert_eq!(approvals.open().len(), 2);
         approvals.cancel_chat("stopped");
+        assert_eq!(approvals.open().iter().map(|r| r.request_id.as_str()).collect::<Vec<_>>(), [kept.request_id.as_str()]);
         assert!(!first.await.unwrap());
         approvals.resolve(&kept.request_id, true).unwrap();
+        assert!(approvals.open().is_empty());
         assert!(second.await.unwrap());
     }
 

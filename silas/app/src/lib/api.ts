@@ -243,6 +243,7 @@ export const api = {
   backgroundSet: (settings: Partial<BackgroundSettings>) =>
     invoke<BackgroundSettings>("background_set", { keepRunning: settings.keepRunning ?? null, startWithComputer: settings.startWithComputer ?? null }),
   /** Steps of unattended routine runs still waiting for the person. */
+  approvalsOpen: () => invoke<ApprovalRequest[]>("approvals_open"),
   routineApprovals: () => invoke<ApprovalRequest[]>("routine_approvals"),
   /** Approves a `save_routine` step and says whether the routine starts on or paused. */
   routineSaveApprove: (requestId: string, callId: string, enable: boolean) =>

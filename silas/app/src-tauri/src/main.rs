@@ -62,6 +62,7 @@ fn main() {
         replies::reply_stop,
         replies::actions_resolve,
         replies::approval_resolve,
+        replies::approvals_open,
         sign_in::sign_in_submit,
         replies::rules_list,
         replies::rule_remove,

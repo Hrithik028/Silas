@@ -88,6 +88,7 @@ pub async fn run(app: &AppHandle, command: &str, a: &Value) -> Res<Value> {
             }
             out(replies::approval_resolve(s(), request_id, approve, arg(a, "always")?).await)
         }
+        "approvals_open" => out(replies::approvals_open(s()).await),
         "rules_list" => out(replies::rules_list(s(), arg(a, "botId")?).await),
         "rule_remove" => out(replies::rule_remove(s(), arg(a, "id")?).await),
         "attachment_paste" => out(replies::attachment_paste(s(), arg(a, "name")?, arg(a, "data")?).await),
