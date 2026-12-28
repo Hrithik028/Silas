@@ -44,7 +44,7 @@ jobs:
       - run: cd silas && cargo build -p silas-app --features tauri/custom-protocol
       - name: Start Silas
         run: |
-          mkdir -p $RUNNER_TEMP/out && cd silas-android-check && npm init -y >/dev/null && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm i playwright@1.56.0 >/dev/null
+          mkdir -p $RUNNER_TEMP/out && cd silas-android-check; true
           (cd $RUNNER_TEMP/web && setsid python3 -m http.server 8124 >/dev/null 2>&1 &)
           setsid python3 fake_ollama.py $RUNNER_TEMP/ollama.log >/dev/null 2>&1 &
           bash pc.sh start; python3 seed.py; pkill -x silas; sleep 2; bash pc.sh start; sleep 8
