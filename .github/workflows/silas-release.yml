@@ -151,6 +151,12 @@ jobs:
       - name: Stamp the version
         run: node silas/scripts/release-version.mjs stamp ${{ needs.version.outputs.version }}
 
+      # The database's encryption builds OpenSSL, whose Windows build refuses the Perl that comes with Git's bash.
+      - name: Point OpenSSL's build at Strawberry Perl
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >> "$GITHUB_ENV"
+
       - uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

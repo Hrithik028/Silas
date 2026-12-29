@@ -89,7 +89,7 @@
             <li>Connect it to the same Wi-Fi as this computer.</li>
             <li>In the Silas app, tap Scan the pairing code and point it here.</li>
             <li>
-              Without the app, scan this with the camera, or open {#if status.urls[0]}<span class="selectable mono">{status.urls[0]}</span>{:else}this
+              On an iPhone or iPad, turn on Allow phone browsers below, then scan this with the camera, or open {#if status.urls[0]}<span class="selectable mono">{status.urls[0]}</span>{:else}this
               computer's address{/if} in the browser and type the code.
             </li>
           </ol>
@@ -121,7 +121,7 @@
             <span class="icon"><Icon name="phone" size={17} /></span>
             <span class="text">
               <strong>{device.name}</strong>
-              <small>Last used {timeLabel(device.lastSeenAt)}</small>
+              <small>Last used {timeLabel(device.lastSeenAt)} · {device.encrypted ? "Encrypted" : "Not encrypted"}</small>
             </span>
             <button class="btn small ghost" disabled={busy} onclick={() => run(() => api.remoteForget(device.id))}>Remove</button>
           </li>
@@ -131,12 +131,31 @@
   </section>
 
   <section class="panel">
+    <label class="toggle">
+      <span>
+        <strong>Allow phone browsers</strong>
+        <small>
+          A browser's connection inside your Wi-Fi isn't encrypted, so others on that Wi-Fi could read it. The Silas app for Android is always encrypted and
+          doesn't need this.
+        </small>
+      </span>
+      <input
+        type="checkbox"
+        class="switch"
+        checked={status.unencrypted}
+        disabled={busy}
+        onchange={(e) => run(() => api.remoteAllowUnencrypted(e.currentTarget.checked))}
+      />
+    </label>
+  </section>
+
+  <section class="panel">
     <div class="guard">
       <Icon name="shield" size={18} />
       <p class="note">
-        Use this on your own Wi-Fi: the connection inside your network isn't encrypted. Passwords, one-time codes, API keys and
-        connector settings can only be seen or changed on this computer. To use Silas away from home, join this computer and the
-        phone to the same private network such as Tailscale, and open the same port at this computer's address there.
+        Passwords, one-time codes, API keys and connector settings can only be seen or changed on this computer. A device you don't use for 90 days has to
+        pair again. To use Silas away from home, join this computer and the phone to the same private network such as Tailscale, and open the same port at
+        this computer's address there.
       </p>
     </div>
   </section>

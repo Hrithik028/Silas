@@ -9,6 +9,8 @@ import java.util.concurrent.Executors;
 
 /** Everything that outlives the screen: the connection to the computer, alerts and updates. */
 public final class Silas extends Application {
+    private static final long UPGRADE_EVERY_MS = 60_000;
+
     /** The open screen. Called on the main thread. */
     interface Screen {
         void event(String json);
@@ -54,6 +56,21 @@ public final class Silas extends Application {
     void show(Screen now) {
         screen = now;
         link.refresh();
+    }
+
+    private long upgradeTried;
+
+    /**
+     * The computer this phone is paired with, or null. A pairing from before Silas encrypted connections moves to
+     * encryption here once the computer can do it. May wait for the network.
+     */
+    synchronized Pairing paired() {
+        Pairing now = saved.pairing();
+        if (now == null || !now.open() || System.currentTimeMillis() - upgradeTried < UPGRADE_EVERY_MS) return now;
+        Pairing secure = Computer.recognize("https" + now.address.substring("http".length()), now.token, 3_000);
+        upgradeTried = secure == null ? System.currentTimeMillis() : 0;
+        if (secure != null) saved.replace(now, secure);
+        return saved.pairing();
     }
 
     void unpair() {

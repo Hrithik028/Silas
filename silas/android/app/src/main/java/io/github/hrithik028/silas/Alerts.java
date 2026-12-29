@@ -86,7 +86,7 @@ final class Alerts {
     private String name(String botId) {
         if (!names.containsKey(botId)) {
             try {
-                Object workspace = Computer.invoke(app.saved.address(), app.saved.token(), "workspace_load", "{}");
+                Object workspace = Computer.invoke(app.paired(), "workspace_load", "{}");
                 JSONArray bots = ((JSONObject) workspace).getJSONArray("bots");
                 for (int i = 0; i < bots.length(); i++) names.put(bots.getJSONObject(i).getString("id"), bots.getJSONObject(i).getString("name"));
             } catch (Exception error) {

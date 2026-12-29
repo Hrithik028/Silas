@@ -918,7 +918,7 @@ mod tests {
         });
         let calendar = |path: &str| {
             let auth = auth.clone();
-            let google = gmail::Endpoints { authorize: String::new(), token: format!("{base}/token"), api: String::new() };
+            let google = gmail::Endpoints { authorize: String::new(), token: format!("{base}/token"), revoke: String::new(), api: String::new() };
             CalendarConnector::with(Arc::new(move || Ok(Some(auth.clone()))), CalendarEndpoints { google, api: format!("{base}/{path}/") })
         };
         assert_eq!(calendar("on").status().await, ConnectorStatus::ok("Reads and adds events on me@gmail.com's calendar."));
@@ -948,7 +948,7 @@ mod tests {
         };
         let all_scopes = gmail::GOOGLE_SCOPES.map(|(scope, _)| scope).join(" ");
         let google = |auth: Option<GmailAuth>, calendar: &str| {
-            let token = gmail::Endpoints { authorize: String::new(), token: format!("{base}/token"), api: String::new() };
+            let token = gmail::Endpoints { authorize: String::new(), token: format!("{base}/token"), revoke: String::new(), api: String::new() };
             let endpoints = GoogleEndpoints {
                 mail: MailEndpoints::default(),
                 drive: DriveEndpoints { google: token.clone(), api: format!("{base}/drive/") },

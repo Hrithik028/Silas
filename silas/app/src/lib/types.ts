@@ -765,6 +765,7 @@ export interface RemoteDevice {
   name: string;
   pairedAt: number;
   lastSeenAt: number;
+  encrypted: boolean;
 }
 
 /** Phones and tablets that use Silas through this computer. */
@@ -774,6 +775,15 @@ export interface SpeechStatus {
   ready: boolean;
   installing: boolean;
   downloadBytes: number;
+}
+
+/** How the chats and memory on this computer are protected. */
+export interface StorageStatus {
+  state: "encrypted" | "plain" | "locked";
+  /** The next start removes what still lies outside the encryption. */
+  finishing: boolean;
+  /** Why the chats are not encrypted. */
+  reason: string | null;
 }
 
 export interface RemoteStatus {
@@ -789,6 +799,8 @@ export interface RemoteStatus {
   /** An SVG QR code that downloads the Android app. */
   appQrSvg: string | null;
   devices: RemoteDevice[];
+  /** Whether browsers on the network may connect without encryption. */
+  unencrypted: boolean;
   error: string | null;
 }
 

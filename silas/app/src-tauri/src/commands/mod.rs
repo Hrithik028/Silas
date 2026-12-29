@@ -7,5 +7,6 @@ pub mod replies;
 pub mod rooms;
 pub mod workspace;
 pub mod vault;
+pub mod storage;
 pub mod updates;
 pub mod routines;

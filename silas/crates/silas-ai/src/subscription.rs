@@ -467,7 +467,7 @@ fn with_images(provider: Provider, mut args: Vec<String>, prompt: String, images
     if provider == Provider::ChatGptPlan {
         let stdin_marker = args.pop();
         for image in images {
-            args.extend(["--image".to_owned(), image.path.clone()]);
+            args.extend(["--image".to_owned(), image.readable_path()]);
         }
         args.extend(stdin_marker);
         return (args, prompt.into_bytes());

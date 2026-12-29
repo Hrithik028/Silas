@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
+use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -8,6 +9,8 @@ use uuid::Uuid;
 pub const DEFAULT_PORT: u16 = 8740;
 pub const CODE_LIFETIME_MS: i64 = 10 * 60 * 1000;
 pub const CODE_ATTEMPTS: u32 = 5;
+/// A device that stays away this long has to pair again.
+pub const UNUSED_LIFETIME_MS: i64 = 90 * 24 * 60 * 60 * 1000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,6 +21,9 @@ pub struct Device {
     pub token_hash: String,
     pub paired_at: i64,
     pub last_seen_at: i64,
+    /// Security invariant: once a device has connected encrypted, its token is refused on an unencrypted connection.
+    #[serde(default)]
+    pub encrypted: bool,
 }
 
 /// What `remote.json` in the data folder holds.
@@ -27,11 +33,14 @@ pub struct Saved {
     pub enabled: bool,
     pub port: u16,
     pub devices: Vec<Device>,
+    /// Whether other devices may connect without encryption, as phone browsers do. Until the person chooses,
+    /// it stays open only while a device that paired without encryption is left.
+    pub unencrypted: Option<bool>,
 }
 
 impl Default for Saved {
     fn default() -> Self {
-        Self { enabled: false, port: DEFAULT_PORT, devices: Vec::new() }
+        Self { enabled: false, port: DEFAULT_PORT, devices: Vec::new(), unencrypted: None }
     }
 }
 
@@ -40,6 +49,10 @@ fn file(data_dir: &Path) -> PathBuf {
 }
 
 impl Saved {
+    pub fn allows_unencrypted(&self) -> bool {
+        self.unencrypted.unwrap_or_else(|| self.devices.iter().any(|d| !d.encrypted))
+    }
+
     pub fn load(data_dir: &Path) -> Self {
         std::fs::read(file(data_dir)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
     }
@@ -109,6 +122,14 @@ pub fn proof(token_hash: &str, nonce: &str) -> String {
     hash(&format!("silas-hello:{token_hash}:{nonce}"))
 }
 
+/// Like `proof`, but tied to the certificate the device sees, so nobody in between can pass it off as their own.
+/// The device then trusts that certificate.
+pub fn secure_proof(token_hash: &str, nonce: &str, fingerprint: &str) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(token_hash.as_bytes()).expect("HMAC takes a key of any length");
+    mac.update(format!("silas-tls:{nonce}:{fingerprint}").as_bytes());
+    mac.finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect()
+}
+
 pub fn is_nonce(nonce: &str) -> bool {
     nonce.len() == 32 && nonce.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -145,12 +166,12 @@ mod tests {
     fn devices_are_found_by_their_token_and_only_the_hash_is_saved() {
         let token = new_token();
         assert_eq!(token.len(), 64);
-        let mut devices = vec![Device { id: "d".into(), name: "Phone".into(), token_hash: hash(&token), paired_at: 0, last_seen_at: 0 }];
+        let mut devices = vec![Device { id: "d".into(), name: "Phone".into(), token_hash: hash(&token), paired_at: 0, last_seen_at: 0, encrypted: false }];
         assert!(find_by_token(&mut devices, &token).is_some());
         assert!(find_by_token(&mut devices, &new_token()).is_none());
 
         let dir = tempfile::tempdir().unwrap();
-        let saved = Saved { enabled: true, port: 9000, devices: devices.clone() };
+        let saved = Saved { enabled: true, port: 9000, devices: devices.clone(), unencrypted: Some(false) };
         saved.save(dir.path()).unwrap();
         assert_eq!(Saved::load(dir.path()), saved);
         assert!(!std::fs::read_to_string(file(dir.path())).unwrap().contains(&token));
@@ -160,8 +181,24 @@ mod tests {
     #[test]
     fn a_proof_is_the_one_the_phone_app_expects() {
         assert_eq!(proof(&hash("token"), "00112233445566778899aabbccddeeff"), "33ed3f15cc0bcad3147293ec3efd52d00538dcdb67fe72b4fe5364eaf5cc3fe4");
+        assert_eq!(
+            secure_proof(&hash("token"), "00112233445566778899aabbccddeeff", &hash("certificate")),
+            "09cc0ca403c0042cafb9a2bc9f27cab639d3749d6ee81a838c6b6128642a5744"
+        );
         assert!(is_nonce("00112233445566778899aabbccddeeff"));
         assert!(!is_nonce("0011"));
         assert!(!is_nonce("00112233445566778899aabbccddee:f"));
+    }
+
+    #[test]
+    fn unencrypted_connections_close_once_every_device_is_encrypted() {
+        let old = r#"{"enabled":true,"port":8740,"devices":[{"id":"d","name":"Phone","tokenHash":"h","pairedAt":0,"lastSeenAt":0}]}"#;
+        let mut saved: Saved = serde_json::from_str(old).unwrap();
+        assert!(saved.allows_unencrypted());
+        saved.devices[0].encrypted = true;
+        assert!(!saved.allows_unencrypted());
+        assert!(!Saved::default().allows_unencrypted());
+        saved.unencrypted = Some(true);
+        assert!(saved.allows_unencrypted());
     }
 }

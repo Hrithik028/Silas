@@ -83,6 +83,12 @@ jobs:
       - name: Build the front end
         run: pnpm --dir app build
 
+      # The database's encryption builds OpenSSL, whose Windows build refuses the Perl that comes with Git's bash.
+      - name: Point OpenSSL's build at Strawberry Perl
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >> "$GITHUB_ENV"
+
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 

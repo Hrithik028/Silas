@@ -14,6 +14,7 @@ mod host;
 mod local_settings;
 mod pages;
 mod prompt;
+mod protection;
 mod remote;
 mod sign_in;
 mod state;
@@ -114,6 +115,7 @@ fn main() {
         connectors::browser_apply,
         connectors::browser_read_jobs,
         connectors::gmail_connect,
+        connectors::google_disconnect,
         connectors::google_client_source,
         connectors::connectors_list,
         connectors::connector_save,
@@ -168,10 +170,15 @@ fn main() {
         speech::speech_install,
         speech::speech_remove,
         speech::speech_transcribe,
+        commands::storage::storage_status,
+        commands::storage::storage_recovery_key,
+        commands::storage::storage_unlock,
+        commands::storage::storage_start_over,
         background::background_get,
         background::background_set,
         remote::remote_status,
         remote::remote_set_enabled,
+        remote::remote_allow_unencrypted,
         remote::remote_new_code,
         remote::remote_forget,
     ]);

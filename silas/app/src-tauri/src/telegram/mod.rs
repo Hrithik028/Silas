@@ -4,6 +4,7 @@ mod client;
 mod format;
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -468,7 +469,9 @@ async fn send_file(state: &AppState, client: &Client, person: i64, chat_id: &str
         let note = format!("📎 {} is on your computer. It is too large to send here.", format::escape(&file.name));
         return say(state, client, person, chat_id, vec![note], &[]).await;
     }
-    let id = client.send_file(person, &file.name, tokio::fs::read(&file.path).await?).await?;
+    let path = file.path.clone();
+    let bytes = tokio::task::spawn_blocking(move || silas_core::sealed::read_file(Path::new(&path))).await??;
+    let id = client.send_file(person, &file.name, bytes).await?;
     change(state, |inner| inner.saved.remember(id, chat_id))
 }
 

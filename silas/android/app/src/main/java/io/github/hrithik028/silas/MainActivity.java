@@ -56,6 +56,8 @@ public final class MainActivity extends ComponentActivity implements Silas.Scree
     private String chat;
     private ValueCallback<Uri[]> choosing;
     private Integer scanning;
+    /** What the scanned pairing code says about the computer; the page only shows its address and digits. */
+    private volatile Address scanned;
     private Runnable leaving;
     private boolean pairing;
 
@@ -246,9 +248,10 @@ public final class MainActivity extends ComponentActivity implements Silas.Scree
 
     private JSONObject state() {
         PowerManager power = getSystemService(PowerManager.class);
+        Pairing paired = app.saved.pairing();
         try {
             return new JSONObject()
-                    .put("address", app.saved.token() == null ? JSONObject.NULL : app.saved.address())
+                    .put("address", paired == null ? JSONObject.NULL : paired.address)
                     .put("connected", app.link.connected())
                     .put("version", BuildConfig.VERSION_NAME)
                     .put("alerts", app.saved.alerts())
@@ -376,18 +379,20 @@ public final class MainActivity extends ComponentActivity implements Silas.Scree
     }
 
     private Object invoke(String command, JSONObject args) throws Computer.Failure {
-        String address = app.saved.address();
-        String token = app.saved.token();
-        if (token == null) throw new Computer.Failure("Pair this phone again.", 401);
+        Pairing paired = app.paired();
+        if (paired == null) throw new Computer.Failure("Pair this phone again.", 401);
         if (command.equals("message_send") || command.equals("group_send")) app.alerts.rules.wrote(args.optString("chatId"));
-        return Computer.invoke(address, token, command, args.toString());
+        return Computer.invoke(paired, command, args.toString());
     }
 
     private Object pair(String typed, String code) throws Computer.Failure {
-        String base = parse(typed);
+        Address to = parse(typed);
+        Address coded = scanned;
+        if (to.key == null && coded != null && coded.base.equals(to.base) && code.equals(coded.code)) to = coded;
         String maker = Build.MANUFACTURER.isEmpty() ? "" : Build.MANUFACTURER.substring(0, 1).toUpperCase(Locale.ROOT) + Build.MANUFACTURER.substring(1);
         String name = Build.MODEL.toLowerCase(Locale.ROOT).startsWith(maker.toLowerCase(Locale.ROOT)) ? Build.MODEL : maker + " " + Build.MODEL;
-        app.saved.pair(base, Computer.pair(base, code, name));
+        app.saved.pairing(Computer.pair(to, code, name));
+        scanned = null;
         app.main.post(() -> {
             app.link.restart();
             pairing = true;
@@ -397,20 +402,20 @@ public final class MainActivity extends ComponentActivity implements Silas.Scree
     }
 
     private Object address(String typed) throws Computer.Failure {
-        String base = parse(typed);
-        String token = app.saved.token();
-        if (token == null || !Computer.knows(base, token)) {
+        Address to = parse(typed);
+        Pairing paired = app.saved.pairing();
+        Pairing found = paired == null ? null : Computer.recognize(to, paired.token);
+        if (found == null || !app.saved.replace(paired, found)) {
             throw new Computer.Failure("The computer you paired with didn't answer there. Check the address, and that Silas is open and up to date.", 0);
         }
-        app.saved.address(base);
         app.link.restart();
         app.changed();
         return null;
     }
 
-    private static String parse(String typed) throws Computer.Failure {
+    private static Address parse(String typed) throws Computer.Failure {
         try {
-            return Address.parse(typed).base;
+            return Address.parse(typed);
         } catch (IllegalArgumentException error) {
             throw new Computer.Failure(error.getMessage(), 0);
         }
@@ -427,6 +432,7 @@ public final class MainActivity extends ComponentActivity implements Silas.Scree
         try {
             Address found = Address.parse(text);
             if (found.code == null) throw new IllegalArgumentException("That isn't Silas's pairing code. It's in Settings, Phones on your computer.");
+            scanned = found;
             answer(page, id, json("address", found.base, "code", found.code));
         } catch (IllegalArgumentException error) {
             fail(page, id, "That isn't Silas's pairing code. It's in Settings, Phones on your computer.", 0);

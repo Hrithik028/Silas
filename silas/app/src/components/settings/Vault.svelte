@@ -6,6 +6,8 @@
   import type { VaultAction, VaultGrant, VaultLogin, VaultUse } from "../../lib/types";
   import BotAvatar from "../BotAvatar.svelte";
   import Icon from "../Icon.svelte";
+  import { remote } from "../../lib/remote";
+  import Storage from "./Storage.svelte";
   import TotpCode from "./TotpCode.svelte";
   import VaultEditor from "./VaultEditor.svelte";
   import VaultImport from "./VaultImport.svelte";
@@ -149,6 +151,10 @@
     </ul>
   {/if}
 </section>
+
+{#if !remote.active}
+  <Storage />
+{/if}
 
 <section class="panel">
   <div class="log-head">

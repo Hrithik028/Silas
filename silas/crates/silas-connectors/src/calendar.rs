@@ -185,7 +185,7 @@ mod tests {
             _ => (500, String::new()),
         })
         .await;
-        CalendarEndpoints { google: Endpoints { authorize: String::new(), token: format!("{base}/token"), api: String::new() }, api: format!("{base}/cal/") }
+        CalendarEndpoints { google: Endpoints { authorize: String::new(), token: format!("{base}/token"), revoke: String::new(), api: String::new() }, api: format!("{base}/cal/") }
     }
 
     #[test]

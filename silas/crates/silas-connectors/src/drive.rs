@@ -165,7 +165,7 @@ mod tests {
             }
         })
         .await;
-        DriveEndpoints { google: Endpoints { authorize: String::new(), token: format!("{base}/token"), api: String::new() }, api: format!("{base}/drive/") }
+        DriveEndpoints { google: Endpoints { authorize: String::new(), token: format!("{base}/token"), revoke: String::new(), api: String::new() }, api: format!("{base}/drive/") }
     }
 
     #[test]

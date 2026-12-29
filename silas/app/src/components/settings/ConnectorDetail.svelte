@@ -124,7 +124,8 @@
 <section class="panel">
   <h3>Connection</h3>
   {#if connector.preset === "google"}
-    <GoogleSetup onConnected={runTest} upgrade={upgradeReason(connector.status.message)} />
+    {@const upgrade = upgradeReason(connector.status.message)}
+    <GoogleSetup onChanged={runTest} connected={connector.status.state === "ok" || upgrade !== null} {upgrade} />
   {:else if connector.preset === "jobs" || connector.preset === "tracker"}
     <JobsSetup />
   {:else if connector.transport}

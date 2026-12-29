@@ -1,5 +1,7 @@
+use std::path::Path;
+
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use silas_core::model::{Attachment, Message};
+use silas_core::{model::{Attachment, Message}, sealed};
 
 /// Largest image sent to a model; providers refuse bigger ones.
 const MAX_IMAGE_BYTES: u64 = 5 * 1024 * 1024;
@@ -19,17 +21,24 @@ impl Image {
         Self { mime: "image/png".into(), base64: STANDARD.encode(bytes), path: String::new() }
     }
 
+    /// A file that another program can read, which the stored one cannot once it is encrypted.
+    pub(crate) fn readable_path(&self) -> String {
+        match sealed::readable_copy(Path::new(&self.path)) {
+            Ok(path) => path.to_string_lossy().into_owned(),
+            Err(_) => self.path.clone(),
+        }
+    }
+
     pub(crate) fn data_url(&self) -> String {
         format!("data:{};base64,{}", self.mime, self.base64)
     }
 }
 
 fn read(file: &Attachment) -> Option<Image> {
-    let size = std::fs::metadata(&file.path).ok()?.len();
-    if !file.is_image() || size > MAX_IMAGE_BYTES {
+    if !file.is_image() || std::fs::metadata(&file.path).ok()?.len() > MAX_IMAGE_BYTES {
         return None;
     }
-    let bytes = std::fs::read(&file.path).ok()?;
+    let bytes = sealed::read_file(Path::new(&file.path)).ok()?;
     Some(Image { mime: file.mime.clone(), base64: STANDARD.encode(bytes), path: file.path.clone() })
 }
 

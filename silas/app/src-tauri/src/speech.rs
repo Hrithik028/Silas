@@ -144,7 +144,7 @@ impl Speech {
     }
 
     async fn fetch(&self, incoming: &Path, archives: &[Archive], progress: &mut impl FnMut(u64, u64)) -> Result<()> {
-        let client = reqwest::Client::builder().connect_timeout(Duration::from_secs(20)).read_timeout(STALLED).build()?;
+        let client = reqwest::Client::builder().https_only(true).connect_timeout(Duration::from_secs(20)).read_timeout(STALLED).build()?;
         let total = archives.iter().map(|a| a.bytes).sum();
         let mut before = 0;
         for archive in archives {

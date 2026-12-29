@@ -44,7 +44,7 @@ final class Link {
     }
 
     private boolean wanted() {
-        return app.saved.token() != null && (app.screen != null || (app.saved.alerts() && app.alerts.allowed()));
+        return app.saved.pairing() != null && (app.screen != null || (app.saved.alerts() && app.alerts.allowed()));
     }
 
     /** Starts, stops or hurries the connection after the screen, pairing or alerts changed. */
@@ -90,12 +90,12 @@ final class Link {
     private void run(int mine) {
         long wait = 1_000;
         while (current(mine)) {
-            String address = app.saved.address();
-            String token = app.saved.token();
-            if (address == null || token == null) return;
+            Pairing paired = app.paired();
+            if (paired == null) return;
+            boolean replaced = false;
             HttpURLConnection connection = null;
             try {
-                connection = Computer.open(address, "/api/events", token, 6_000, SILENCE_MS);
+                connection = Computer.open(paired, "/api/events", 6_000, SILENCE_MS);
                 synchronized (this) {
                     if (mine != generation) return;
                     stream = connection;
@@ -125,6 +125,7 @@ final class Link {
                 });
             } catch (IOException | RuntimeException error) {
                 // The computer slept, Silas closed or the phone left the Wi-Fi: try again.
+                replaced = Trust.changed(error);
             } finally {
                 if (connection != null) connection.disconnect();
             }
@@ -133,7 +134,7 @@ final class Link {
                 stream = null;
                 set(false);
             }
-            if (look(mine, address, token)) continue;
+            if ((replaced && renewed(paired)) || look(mine, paired)) continue;
             synchronized (this) {
                 if (mine != generation) return;
                 try {
@@ -159,9 +160,15 @@ final class Link {
         });
     }
 
+    /** The computer made itself a new certificate, as after a reinstall, if it can still prove that it is the paired one. */
+    private boolean renewed(Pairing paired) {
+        Pairing found = Computer.recognize(paired.address, paired.token, 6_000);
+        return found != null && app.saved.replace(paired, found);
+    }
+
     /** While the person waits, looks for the computer at another address on this Wi-Fi. */
-    private boolean look(int mine, String address, String token) {
-        int port = Address.lanPort(address);
+    private boolean look(int mine, Pairing paired) {
+        int port = Address.lanPort(paired.address);
         long now = System.currentTimeMillis();
         synchronized (this) {
             if (port < 0 || app.screen == null || now - lastLook < LOOK_EVERY_MS) return false;
@@ -169,10 +176,9 @@ final class Link {
         }
         byte[] own = wifiAddress();
         if (own == null) return false;
-        String found = Computer.find(own, port, token);
+        Pairing found = Computer.find(own, port, paired);
         synchronized (this) {
-            if (found == null || found.equals(address) || mine != generation) return false;
-            app.saved.address(found);
+            if (found == null || found.address.equals(paired.address) || mine != generation || !app.saved.replace(paired, found)) return false;
         }
         app.changed();
         return true;
