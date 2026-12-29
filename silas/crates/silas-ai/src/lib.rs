@@ -1,7 +1,7 @@
 //! Bot replies from Ollama, cloud APIs and subscription CLIs, plus API keys and model lists.
 pub mod agent;
 pub mod engine;
-mod http;
+pub mod http;
 mod images;
 pub mod keys;
 pub mod models;

@@ -218,6 +218,8 @@ export const api = {
   browserTakeOver: (botId: string) => invoke<PaneState>("browser_take_over", { botId }),
   browserHandBack: (botId: string) => invoke<PaneState>("browser_hand_back", { botId }),
   gmailConnect: (request: GmailConnect) => invoke<CheckOutcome>("gmail_connect", { request }),
+  /** Resolves to what is left to do at Google, or null when nothing. */
+  googleDisconnect: () => invoke<string | null>("google_disconnect"),
   googleClientSource: () => invoke<string | null>("google_client_source"),
   jobsScan: (chatId: string | null) => invoke<CheckOutcome>("jobs_scan", { chatId }),
 
@@ -288,6 +290,7 @@ export const api = {
 
   remoteStatus: () => invoke<RemoteStatus>("remote_status"),
   remoteSetEnabled: (enabled: boolean) => invoke<RemoteStatus>("remote_set_enabled", { enabled }),
+  remoteAllowUnencrypted: (allow: boolean) => invoke<RemoteStatus>("remote_allow_unencrypted", { allow }),
   remoteNewCode: () => invoke<RemoteStatus>("remote_new_code"),
   remoteForget: (deviceId: string) => invoke<RemoteStatus>("remote_forget", { deviceId }),
 };

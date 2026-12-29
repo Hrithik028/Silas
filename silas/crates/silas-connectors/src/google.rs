@@ -5,6 +5,8 @@ use serde_json::Value;
 
 use crate::gmail::{self, Endpoints, GmailAuth};
 
+const MOST_ANSWER: usize = 64 * 1024 * 1024;
+
 /// A Google API a connector calls, for error messages that say what to switch on.
 #[derive(Clone, Copy, Debug)]
 pub struct Api {
@@ -59,7 +61,8 @@ pub async fn send_text(request: reqwest::RequestBuilder, api: Api, session: &Ses
     let response = request.bearer_auth(&session.token).timeout(Duration::from_secs(30)).send().await?;
     let status = response.status().as_u16();
     if (200..300).contains(&status) {
-        return Ok(response.text().await?);
+        let bytes = silas_ai::http::read_limited(response, MOST_ANSWER, "This is too large for Silas to read. Try a smaller file or range.").await?;
+        return Ok(String::from_utf8_lossy(&bytes).into_owned());
     }
     let body: Value = response.json().await.unwrap_or(Value::Null);
     Err(explain(api, status, &body, &session.account, not_found))

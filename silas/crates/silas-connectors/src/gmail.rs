@@ -248,8 +248,36 @@ fn store_in(store: &impl SecretStore, auth: &GmailAuth) -> Result<()> {
     Ok(())
 }
 
-pub fn forget() -> Result<()> {
-    Keychain.delete(CREDENTIAL)
+/// Removes the saved sign-in from this computer and asks Google to cancel it. Returns whether nothing is left at
+/// Google that the person has to remove; an app password can only be deleted there by hand.
+pub async fn disconnect() -> Result<bool> {
+    disconnect_in(&Keychain, &Endpoints::default()).await
+}
+
+async fn disconnect_in(store: &(impl SecretStore + Sync), endpoints: &Endpoints) -> Result<bool> {
+    let Some(auth) = stored_in(store)? else { return Ok(true) };
+    if let (None, Some(client)) = (store.read(CLIENT)?, saved_client_in(store)?) {
+        if GoogleClient::built_in().as_ref() != Some(&client) {
+            store.write(CLIENT, &serde_json::to_string(&client)?)?;
+        }
+    }
+    store.delete(CREDENTIAL)?;
+    Ok(match auth {
+        GmailAuth::OAuth(credential) => revoke(endpoints, &credential.google_token).await,
+        GmailAuth::AppPassword(_) => false,
+    })
+}
+
+/// Token revocation: https://developers.google.com/identity/protocols/oauth2/native-app#tokenrevoke
+async fn revoke(endpoints: &Endpoints, token: &str) -> bool {
+    let request = http_client().post(&endpoints.revoke).form(&[("token", token)]).timeout(Duration::from_secs(20));
+    let Ok(response) = request.send().await else { return false };
+    if response.status().is_success() {
+        return true;
+    }
+    let body: Value = response.json().await.unwrap_or(Value::Null);
+    // It had already run out or been cancelled.
+    body.get("error").and_then(Value::as_str) == Some("invalid_token")
 }
 
 fn stored_in(store: &impl SecretStore) -> Result<Option<GmailAuth>> {
@@ -261,6 +289,7 @@ fn stored_in(store: &impl SecretStore) -> Result<Option<GmailAuth>> {
 pub struct Endpoints {
     pub authorize: String,
     pub token: String,
+    pub revoke: String,
     pub api: String,
 }
 
@@ -269,6 +298,7 @@ impl Default for Endpoints {
         Self {
             authorize: "https://accounts.google.com/o/oauth2/v2/auth".into(),
             token: "https://oauth2.googleapis.com/token".into(),
+            revoke: "https://oauth2.googleapis.com/revoke".into(),
             api: "https://gmail.googleapis.com/gmail/v1/users/me/".into(),
         }
     }
@@ -805,6 +835,9 @@ mod tests {
                     }
                     (200, json!({"access_token":"access-1","refresh_token":"refresh-1"}).to_string())
                 }
+                "/revoke" if req.body == "token=refresh-1" => (200, "{}".into()),
+                "/revoke" if req.body == "token=old" => (400, json!({"error":"invalid_token"}).to_string()),
+                "/revoke" => (503, String::new()),
                 "/token" => (200, json!({"access_token":"access-2"}).to_string()),
                 "/api/profile" => (200, json!({"emailAddress":"me@gmail.com"}).to_string()),
                 "/api/messages" => (200, json!({"messages":(1..=10).map(|i| json!({"id":format!("m{i}")})).collect::<Vec<_>>(),"nextPageToken":"p"}).to_string()),
@@ -827,7 +860,7 @@ mod tests {
     async fn oauth_sign_in_uses_pkce_and_a_loopback_redirect() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let base = crate::test_http::serve(fake_google(seen.clone())).await;
-        let endpoints = Endpoints { authorize: format!("{base}/auth"), token: format!("{base}/token"), api: format!("{base}/api/") };
+        let endpoints = Endpoints { authorize: format!("{base}/auth"), token: format!("{base}/token"), revoke: format!("{base}/revoke"), api: format!("{base}/api/") };
         let client = GoogleClient { client_id: "client".into(), client_secret: "secret".into() };
         let auth = connect_with(&client, endpoints.clone()).await.unwrap();
         let url = url::Url::parse(&auth.url).unwrap();
@@ -914,5 +947,22 @@ mod tests {
         assert!(found.more);
         let list = seen.lock().unwrap().iter().find(|l| l.contains("/api/messages?")).cloned().unwrap();
         assert!(list.contains("maxResults=100") && list.contains("newer_than%3A1y"));
+    }
+
+    #[tokio::test]
+    async fn disconnecting_cancels_the_sign_in_at_google_and_keeps_the_client() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let base = crate::test_http::serve(fake_google(seen.clone())).await;
+        let endpoints = Endpoints { authorize: String::new(), token: String::new(), revoke: format!("{base}/revoke"), api: String::new() };
+        for (token, cancelled) in [("refresh-1", true), ("old", true), ("google-is-down", false)] {
+            let store = MemoryStore::default();
+            let credential = OAuthCredential { google_id: "i".into(), google_secret: "s".into(), google_token: token.into(), ..Default::default() };
+            store_in(&store, &GmailAuth::OAuth(credential)).unwrap();
+            assert_eq!(disconnect_in(&store, &endpoints).await.unwrap(), cancelled, "{token}");
+            assert!(stored_in(&store).unwrap().is_none());
+            assert_eq!(saved_client_in(&store).unwrap().unwrap().client_id, "i");
+        }
+        assert_eq!(seen.lock().unwrap().len(), 3);
+        assert!(disconnect_in(&MemoryStore::default(), &endpoints).await.unwrap());
     }
 }

@@ -37,7 +37,7 @@
     <div class="line">
       <span class="text">
         <strong>{now.connected ? "Connected to your computer" : "Can't reach your computer"}</strong>
-        <small class="selectable">{now.address}</small>
+        <small><span class="selectable">{now.address?.replace(/^https?:\/\//, "")}</span> · {now.address?.startsWith("https:") ? "Encrypted" : "Not encrypted until Silas on your computer updates"}</small>
       </span>
       {#if !editing}
         <button class="btn small ghost" onclick={() => { address = now.address ?? ""; editing = true; }}>Change</button>

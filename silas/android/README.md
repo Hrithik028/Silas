@@ -9,13 +9,16 @@ computer through its phone server (`../app/src-tauri/src/remote`). Bots, chats a
   through `window.SilasPhone` (`../app/src/lib/phone.svelte.ts`); only the app's own origin gets that object.
 - `Link` keeps the event stream open while Silas is on screen or alerts are on, and looks for the computer on the Wi-Fi when
   its address changed. The computer proves it knows the phone's token before the phone sends it (`GET /api/hello`).
+- `Trust` encrypts that connection. The computer answers TLS with a certificate it made itself, and the phone trusts exactly
+  that one: its fingerprint is in the pairing code (`?key=`), or it is the one that answered when the code was typed. A
+  pairing from before that moves to encryption by itself, once the computer's proof covers its certificate.
 - `AlertRules` decides which events become notifications. The computer sends `phone:alert` while nobody is looking at Silas
   there. `LinkService` keeps the app running for them.
 - `Updater` reads `silas-android.json` from the newest release once a day, checks the download's hash and hands it to
   Android's installer.
 
-The pairing token is stored in the app's private storage and left out of backups. The connection is plain HTTP, so
-`Address` accepts it only for private addresses.
+The pairing token is encrypted with a key in Android's key store (`Sealed`) and left out of backups. Plain HTTP is used only
+for a pairing whose computer still runs a Silas that can't encrypt.
 
 ## Build
 

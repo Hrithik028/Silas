@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 
 pub const API: &str = "https://api.cloudflare.com/client/v4";
 const COMPATIBILITY_DATE: &str = "2026-12-01";
+const MOST_ANSWER: usize = 8 * 1024 * 1024;
 const NO_ACCESS: [i64; 4] = [6003, 9109, 10000, 10001];
 /// Both a missing Worker and an account without a `workers.dev` address.
 const NOT_FOUND: i64 = 10007;
@@ -95,7 +96,7 @@ fn hash(html: &str) -> String {
 
 impl Client {
     pub fn new(base: &str, token: &str) -> Result<Self> {
-        let http = reqwest::Client::builder().user_agent("Silas").connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(60)).build()?;
+        let http = silas_ai::http::service_client(base, Duration::from_secs(15), Duration::from_secs(60))?;
         Ok(Self { http, base: base.trim_end_matches('/').to_owned(), token: token.to_owned() })
     }
 
@@ -103,7 +104,7 @@ impl Client {
         let request = fill(self.http.request(method, format!("{}{path}", self.base)).bearer_auth(token));
         let response = request.send().await.map_err(reqwest::Error::without_url).context("Silas can't reach Cloudflare.")?;
         let status = response.status();
-        let body = response.bytes().await.map_err(reqwest::Error::without_url).context("Silas can't reach Cloudflare.")?;
+        let body = silas_ai::http::read_limited(response, MOST_ANSWER, "Cloudflare sent an answer that is too long.").await?;
         if body.is_empty() && status.is_success() {
             return Ok(Value::Null);
         }

@@ -266,8 +266,7 @@ fn checked_transport(transport: McpTransport) -> Result<McpTransport> {
             env_keys
         }
         McpTransport::Http { url, header_keys } => {
-            let parsed = url::Url::parse(url.trim()).context("Type the server's full http or https address.")?;
-            ensure!(matches!(parsed.scheme(), "http" | "https"), "The server address must start with http:// or https://.");
+            silas_connectors::mcp::check_address(url)?;
             header_keys
         }
     };

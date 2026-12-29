@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use async_trait::async_trait;
 use rmcp::{
     model::{CallToolRequestParams, ClientConfig},
@@ -73,6 +73,14 @@ impl McpConfig {
             McpTransport::Http { header_keys, .. } => header_keys,
         }
     }
+}
+
+/// Security invariant: a server's key and what a bot sends it never cross the internet unencrypted.
+pub fn check_address(address: &str) -> Result<()> {
+    let url = url::Url::parse(address.trim()).context("Type the server's full http or https address.")?;
+    ensure!(matches!(url.scheme(), "http" | "https"), "The server address must start with http:// or https://.");
+    ensure!(silas_ai::http::stays_private(&url), "Use an https:// address for this server. Over http:// anyone on the way could read its key.");
+    Ok(())
 }
 
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -299,6 +307,7 @@ impl McpConnector {
                     Ok::<_, anyhow::Error>(handler.serve(child).await?)
                 }
                 McpTransport::Http { url, header_keys } => {
+                    check_address(url)?;
                     let headers: HashMap<_, _> = header_keys.iter().map(|k| self.header(k)).collect::<Result<_>>()?;
                     let config = StreamableHttpClientTransportConfig::with_uri(url.as_str()).custom_headers(headers);
                     let transport = StreamableHttpClientTransport::with_client(Self::http_client()?, config);
@@ -549,5 +558,15 @@ mod tests {
         assert_eq!(render(&json!({"content": [], "structuredContent": {"n": 1}})).unwrap(), r#"{"n":1}"#);
         assert_eq!(render(&json!({"content": []})).unwrap(), "Done (no output).");
         assert_eq!(render(&json!({"content": [{"type": "text", "text": "bad input"}], "isError": true})).unwrap_err().to_string(), "bad input");
+    }
+
+    #[test]
+    fn a_server_on_the_internet_needs_https() {
+        for fine in ["https://mcp.example.com/mcp?team=1", "http://127.0.0.1:3000/mcp", "http://192.168.1.9/mcp"] {
+            check_address(fine).unwrap();
+        }
+        for refused in ["http://mcp.example.com/mcp", "ftp://192.168.1.9", "mcp.example.com"] {
+            assert!(check_address(refused).is_err(), "{refused}");
+        }
     }
 }

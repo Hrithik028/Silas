@@ -425,4 +425,16 @@ New code goes in new files you own.
   in front, the same moments as Telegram's alerts.
 - `GET /api/hello` proves to a paired phone that this is its computer, so the phone can look for a new address on the Wi-Fi
   without sending its token.
-- Phones without the app can still use the browser.
+- The phone server (`app/remote/secure`) answers TLS and plain HTTP on one port, with a certificate Silas made and keeps in the
+  keychain. The pairing code carries its fingerprint, and `hello` also ties its proof to it, so an older pairing moves to
+  encryption by itself. A device that connected encrypted once is refused without encryption afterwards.
+- Phone browsers can't check that certificate, so they connect unencrypted, and only while Settings > Phones allows them.
+  Connections from this computer itself (a proxy such as Tailscale Serve) are always let in.
+
+# Outside connections
+
+- Everything outside this computer goes over TLS 1.2 or 1.3. `silas_ai::http::stays_private` is the one rule for the
+  exceptions: plain HTTP only to this computer, the local network or a private network such as Tailscale. It covers AI
+  servers and MCP connectors.
+- `silas_ai::http::service_client` is the client for an online service with a token: HTTPS only, and no redirects.
+- Disconnecting Google also revokes the sign-in at Google (`gmail::disconnect`).

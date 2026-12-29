@@ -293,7 +293,7 @@ mod tests {
         })
         .await;
         SheetsEndpoints {
-            google: Endpoints { authorize: String::new(), token: format!("{base}/token"), api: String::new() },
+            google: Endpoints { authorize: String::new(), token: format!("{base}/token"), revoke: String::new(), api: String::new() },
             api: format!("{base}/sheets/"),
         }
     }
@@ -348,7 +348,7 @@ mod tests {
             _ => (403, json!({"error": {"message": "Google Sheets API has not been used in project 1 before or it is disabled."}}).to_string()),
         })
         .await;
-        SheetsEndpoints { google: Endpoints { authorize: String::new(), token: format!("{base}/token"), api: String::new() }, api: format!("{base}/sheets/") }
+        SheetsEndpoints { google: Endpoints { authorize: String::new(), token: format!("{base}/token"), revoke: String::new(), api: String::new() }, api: format!("{base}/sheets/") }
     }
 
     #[tokio::test]
@@ -377,7 +377,7 @@ mod tests {
             _ => (500, String::new()),
         })
         .await;
-        SheetsEndpoints { google: Endpoints { authorize: String::new(), token: format!("{base}/token"), api: String::new() }, api: format!("{base}/sheets/") }
+        SheetsEndpoints { google: Endpoints { authorize: String::new(), token: format!("{base}/token"), revoke: String::new(), api: String::new() }, api: format!("{base}/sheets/") }
     }
 
     #[tokio::test]

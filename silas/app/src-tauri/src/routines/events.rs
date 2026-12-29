@@ -340,7 +340,7 @@ mod tests {
         let base = format!("http://{}", listener.local_addr().unwrap());
         let router = Router::new().fallback(gmail_answer).with_state(mailbox.clone());
         tokio::spawn(async move { axum::serve(listener, router).await });
-        let watcher = MailWatcher::at(Endpoints { authorize: String::new(), token: format!("{base}/token"), api: format!("{base}/") });
+        let watcher = MailWatcher::at(Endpoints { authorize: String::new(), token: format!("{base}/token"), revoke: String::new(), api: format!("{base}/") });
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("silas.db")).unwrap();
         World { mailbox, store, mail: MailTimer { watcher, ..MailTimer::default() }, _dir: dir }

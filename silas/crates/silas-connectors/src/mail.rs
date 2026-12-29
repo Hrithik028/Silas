@@ -439,7 +439,7 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let base = crate::test_http::serve(fake_google(seen.clone())).await;
         let endpoints = MailEndpoints {
-            google: Endpoints { authorize: format!("{base}/auth"), token: format!("{base}/token"), api: format!("{base}/api/") },
+            google: Endpoints { authorize: format!("{base}/auth"), token: format!("{base}/token"), revoke: format!("{base}/revoke"), api: format!("{base}/api/") },
             ..Default::default()
         };
         let reader = oauth(gmail::READ_SCOPE);

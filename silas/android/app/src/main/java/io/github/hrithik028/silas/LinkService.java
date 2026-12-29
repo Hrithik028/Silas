@@ -16,7 +16,7 @@ public final class LinkService extends Service {
     static void refresh(Context context) {
         Silas app = Silas.of(context);
         Intent service = new Intent(app, LinkService.class);
-        if (app.saved.token() == null || !app.saved.alerts() || !app.alerts.allowed()) {
+        if (app.saved.pairing() == null || !app.saved.alerts() || !app.alerts.allowed()) {
             app.stopService(service);
             return;
         }

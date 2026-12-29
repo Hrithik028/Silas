@@ -2,7 +2,7 @@
   import { api, errorText } from "../../lib/api";
   import { openExternal, pickFile } from "../../lib/links";
 
-  let { onConnected, upgrade = null }: { onConnected: () => void; upgrade?: string | null } = $props();
+  let { onChanged, connected, upgrade = null }: { onChanged: () => void; connected: boolean; upgrade?: string | null } = $props();
 
   const GOOGLE_APIS = [
     { id: "gmail.googleapis.com", name: "Gmail" },
@@ -15,6 +15,7 @@
   let password = $state("");
   let busy = $state(false);
   let waiting = $state(false);
+  let confirming = $state(false);
   let result = $state<{ text: string; ok: boolean } | null>(null);
   /** "built-in" when this build carries Silas's own Google client, "saved" once Silas has the person's, a found client file's path, or null when it must ask. */
   let clientSource = $state<string | null>(null);
@@ -35,13 +36,28 @@
       result = { text: outcome.message, ok: outcome.ok };
       if (outcome.ok) {
         clientSource = "saved";
-        onConnected();
+        onChanged();
       }
     } catch (error) {
       result = { text: errorText(error), ok: false };
     } finally {
       busy = false;
       waiting = false;
+    }
+  }
+
+  async function disconnect() {
+    confirming = false;
+    busy = true;
+    result = null;
+    try {
+      const left = await api.googleDisconnect();
+      result = { text: left ?? "Google is disconnected, and Silas's access is cancelled there too.", ok: !left };
+      onChanged();
+    } catch (error) {
+      result = { text: errorText(error), ok: false };
+    } finally {
+      busy = false;
     }
   }
 
@@ -54,7 +70,7 @@
       result = { text: outcome.message, ok: outcome.ok };
       if (outcome.ok) {
         password = "";
-        onConnected();
+        onChanged();
       }
     } catch (error) {
       result = { text: errorText(error), ok: false };
@@ -109,6 +125,17 @@
     <div class="row"><button class="btn primary" type="submit" disabled={busy || !address.trim() || !password}>Connect Gmail</button></div>
   </form>
 </details>
+{#if connected}
+  <div class="row">
+    {#if confirming}
+      <span class="note">Your bots lose Gmail, Drive, Docs, Sheets and Calendar. Disconnect?</span>
+      <button class="btn small danger" onclick={disconnect}>Disconnect</button>
+      <button class="btn small" onclick={() => (confirming = false)}>Cancel</button>
+    {:else}
+      <button class="btn small ghost danger" disabled={busy} onclick={() => (confirming = true)}>Disconnect Google</button>
+    {/if}
+  </div>
+{/if}
 {#if waiting}<p class="note">Your browser opened Google’s sign-in. Tick every box there; when the page says Google is connected, choose Open Silas or come back here.</p>{/if}
 {#if result}<p class="note" class:ok-text={result.ok} class:warn-text={!result.ok}>{result.text}</p>{/if}
 

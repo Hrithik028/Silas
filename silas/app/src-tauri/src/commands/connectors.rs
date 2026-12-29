@@ -157,6 +157,16 @@ fn back_to_silas(app: &AppHandle) -> gmail::BackToSilas {
     })
 }
 
+/// Returns what the person still has to do at Google, or null when nothing.
+#[tauri::command]
+pub async fn google_disconnect(shared: State<'_, Shared>) -> Res<Option<String>> {
+    let state = shared.get()?;
+    let cancelled = gmail::disconnect().await.map_err(text)?;
+    state.connections.forget(GoogleConnector::ID);
+    state.routines.events.check_mail_now();
+    Ok((!cancelled).then(|| "Silas removed the sign-in from this computer. To cancel it at Google too, remove Silas or its app password in your Google Account, under Security.".to_owned()))
+}
+
 #[tauri::command]
 pub async fn gmail_connect(app: AppHandle, shared: State<'_, Shared>, request: GmailConnect) -> Res<CheckOutcome> {
     let auth = match request.mode.as_str() {

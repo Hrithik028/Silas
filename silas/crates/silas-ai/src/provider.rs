@@ -165,15 +165,10 @@ pub fn validate_base_url(raw: &str) -> Result<String> {
         url.username().is_empty() && url.password().is_none() && url.query().is_none() && url.fragment().is_none(),
         "Enter the server address without a user name, query or fragment."
     );
-    let host = url.host_str().context("Enter a server address with a host name.")?;
-    let private = match host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
-        Ok(std::net::IpAddr::V6(ip)) => ip.is_loopback() || (ip.segments()[0] & 0xfe00) == 0xfc00,
-        Err(_) => host == "localhost" || host.ends_with(".local") || host.ends_with(".lan"),
-    };
+    ensure!(url.host_str().is_some(), "Enter a server address with a host name.");
     match url.scheme() {
         "https" => {}
-        "http" => ensure!(private, "Use https:// for a server that is not on this computer or your local network."),
+        "http" => ensure!(http::stays_private(&url), "Use https:// for a server that is not on this computer or your local network."),
         _ => bail!("The server address must start with https:// or http://."),
     }
     Ok(raw.to_owned())

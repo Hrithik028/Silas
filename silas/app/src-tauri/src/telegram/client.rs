@@ -6,12 +6,14 @@ use reqwest::multipart::{Form, Part};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use silas_ai::http::{read_limited, service_client};
 
 pub const API: &str = "https://api.telegram.org";
 /// Seconds that Telegram holds a request open when there is nothing new.
 const HOLD: u64 = 50;
 /// The largest file a bot can download from Telegram.
 pub const MOST_DOWNLOAD: u64 = 20 * 1024 * 1024;
+const MOST_ANSWER: usize = 16 * 1024 * 1024;
 const LONGEST_RETRY: u64 = 60;
 
 #[derive(Clone)]
@@ -126,7 +128,7 @@ pub fn looks_like_token(text: &str) -> bool {
 impl Client {
     pub fn new(base: &str, token: &str) -> Result<Self> {
         ensure!(looks_like_token(token), "That doesn't look like a bot token. BotFather gives one such as 123456789:AAE…");
-        let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(HOLD + 20)).build()?;
+        let http = service_client(base, Duration::from_secs(15), Duration::from_secs(HOLD + 20))?;
         Ok(Self { http, base: base.trim_end_matches('/').to_owned(), token: token.to_owned() })
     }
 
@@ -141,7 +143,8 @@ impl Client {
     async fn send<T: DeserializeOwned>(&self, request: impl Fn() -> reqwest::RequestBuilder) -> Result<T> {
         for attempt in 0.. {
             let response = request().send().await.map_err(reqwest::Error::without_url).context("Silas can't reach Telegram.")?;
-            let answer: Answer = response.json().await.map_err(reqwest::Error::without_url).context("Telegram sent an answer Silas can't read.")?;
+            let body = read_limited(response, MOST_ANSWER, "Telegram sent an answer that is too long.").await?;
+            let answer: Answer = serde_json::from_slice(&body).context("Telegram sent an answer Silas can't read.")?;
             if answer.ok {
                 return serde_json::from_value(answer.result.unwrap_or_default()).context("Telegram sent an answer Silas can't read.");
             }
@@ -229,8 +232,7 @@ impl Client {
         let path = found["file_path"].as_str().context("Telegram no longer has this file.")?;
         let address = format!("{}/file/bot{}/{path}", self.base, self.token);
         let response = self.http.get(address).send().await.and_then(reqwest::Response::error_for_status).map_err(reqwest::Error::without_url).context("The file could not be downloaded from Telegram.")?;
-        let bytes = response.bytes().await.map_err(reqwest::Error::without_url).context("The file could not be downloaded from Telegram.")?;
-        Ok(bytes.to_vec())
+        read_limited(response, MOST_DOWNLOAD as usize, "Telegram bots can only receive files up to 20 MB.").await
     }
 }
 

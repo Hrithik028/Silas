@@ -488,7 +488,7 @@ mod tests {
             mailbox.lock().unwrap().history = 100;
             let served = mailbox.clone();
             let base = serve(move |request| answer(&served, request)).await;
-            let endpoints = Endpoints { authorize: String::new(), token: format!("{base}/token"), api: format!("{base}/") };
+            let endpoints = Endpoints { authorize: String::new(), token: format!("{base}/token"), revoke: String::new(), api: format!("{base}/") };
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("silas.db");
             Self { mailbox, watcher: MailWatcher::at(endpoints), store: Store::open(&path).unwrap(), account: "me@gmail.com", path, _dir: dir }

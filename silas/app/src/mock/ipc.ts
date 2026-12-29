@@ -837,7 +837,11 @@ const remote = {
   qrSvg: null as string | null,
   appUrl: "https://github.com/Hrithik028/Silas/releases/latest/download/Silas-android.apk",
   appQrSvg: drawnQr,
-  devices: [{ id: "dev-1", name: "iPhone", pairedAt: minutes(60 * 30), lastSeenAt: minutes(12) }],
+  devices: [
+    { id: "dev-1", name: "Pixel 9", pairedAt: minutes(60 * 30), lastSeenAt: minutes(12), encrypted: true },
+    { id: "dev-2", name: "iPad", pairedAt: minutes(60 * 90), lastSeenAt: minutes(60 * 5), encrypted: false },
+  ],
+  unencrypted: true,
   error: null as string | null,
 };
 
@@ -1062,6 +1066,8 @@ mockIPC(
         return { ok: true, message: "Signed in to Codex CLI as avery@example.com." };
       case "subscription_sign_in":
         return { ok: true, message: "Sign-in opened in a terminal. Finish there, then check the connection." };
+      case "google_disconnect":
+        return null;
       case "google_client_source":
         return "saved";
       case "lm_studio_models":
@@ -1325,6 +1331,9 @@ mockIPC(
         remote.enabled = remote.running = Boolean(args.enabled);
         if (remote.enabled) remoteCode();
         else remote.code = remote.qrSvg = remote.codeExpiresAt = null;
+        return { ...remote };
+      case "remote_allow_unencrypted":
+        remote.unencrypted = Boolean(args.allow);
         return { ...remote };
       case "remote_new_code":
         remoteCode();

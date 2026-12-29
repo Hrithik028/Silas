@@ -114,6 +114,7 @@ fn main() {
         connectors::browser_apply,
         connectors::browser_read_jobs,
         connectors::gmail_connect,
+        connectors::google_disconnect,
         connectors::google_client_source,
         connectors::connectors_list,
         connectors::connector_save,
@@ -172,6 +173,7 @@ fn main() {
         background::background_set,
         remote::remote_status,
         remote::remote_set_enabled,
+        remote::remote_allow_unencrypted,
         remote::remote_new_code,
         remote::remote_forget,
     ]);

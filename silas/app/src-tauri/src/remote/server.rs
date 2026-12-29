@@ -2,8 +2,9 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -13,24 +14,59 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 use tokio::sync::{broadcast, oneshot};
 
+use super::secure::{Door, Identity, Peer};
 use super::{dispatch, PairError, Remote};
 
-const PAGE_CSP: &str = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'";
+const PAGE_CSP: &str = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
-pub async fn serve(app: AppHandle, port: u16, stop: oneshot::Receiver<()>) -> std::io::Result<()> {
+const MOST_UPLOAD: usize = 48 * 1024 * 1024;
+const MOST_PAIR_REQUEST: usize = 4 * 1024;
+
+pub async fn serve(app: AppHandle, port: u16, identity: &Identity, stop: oneshot::Receiver<()>) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port))).await?;
-    let router = Router::new()
-        .route("/api/hello", get(hello))
-        .route("/api/pair", post(pair))
+    let paired = Router::new()
         .route("/api/invoke/{command}", post(invoke))
         .route("/api/events", get(events))
+        .layer(DefaultBodyLimit::max(MOST_UPLOAD))
+        .route_layer(middleware::from_fn_with_state(app.clone(), only_paired));
+    let router = Router::new()
+        .route("/api/hello", get(hello))
+        .route("/api/pair", post(pair).layer(DefaultBodyLimit::max(MOST_PAIR_REQUEST)))
+        .merge(paired)
         .fallback(get(page))
-        .layer(DefaultBodyLimit::max(48 * 1024 * 1024))
+        .layer(middleware::from_fn_with_state(app.clone(), only_private))
         .with_state(app);
-    axum::serve(listener, router).with_graceful_shutdown(async {
-        let _ = stop.await;
-    })
-    .await
+    axum::serve(Door::open(listener, identity)?, router.into_make_service_with_connect_info::<Peer>())
+        .with_graceful_shutdown(async {
+            let _ = stop.await;
+        })
+        .await?;
+    Ok(())
+}
+
+/// Security invariant: without encryption, other devices get nothing unless the person allowed it.
+async fn only_private(State(app): State<AppHandle>, ConnectInfo(peer): ConnectInfo<Peer>, request: Request, next: Next) -> Response {
+    if !app.state::<Remote>().admits(peer) {
+        return error(
+            StatusCode::FORBIDDEN,
+            "This connection isn't encrypted. Use the newest Silas app for Android, or allow browsers in Silas on your computer, under Settings, Phones.",
+        );
+    }
+    next.run(request).await
+}
+
+/// The token of the paired device that sent the request.
+#[derive(Clone)]
+struct Paired(String);
+
+/// Security invariant: a device that isn't paired is refused before its request's body is read.
+async fn only_paired(State(app): State<AppHandle>, ConnectInfo(peer): ConnectInfo<Peer>, mut request: Request, next: Next) -> Response {
+    let token = bearer(request.headers()).filter(|token| app.state::<Remote>().knows(token, peer)).map(|token| Paired(token.to_owned()));
+    let Some(token) = token else {
+        return error(StatusCode::UNAUTHORIZED, "Pair this device again.");
+    };
+    request.extensions_mut().insert(token);
+    next.run(request).await
 }
 
 fn error(status: StatusCode, text: &str) -> Response {
@@ -39,11 +75,6 @@ fn error(status: StatusCode, text: &str) -> Response {
 
 fn bearer(headers: &HeaderMap) -> Option<&str> {
     headers.get(header::AUTHORIZATION)?.to_str().ok()?.strip_prefix("Bearer ")
-}
-
-fn signed_in(app: &AppHandle, headers: &HeaderMap) -> Option<String> {
-    let token = bearer(headers)?;
-    app.state::<Remote>().knows(token).then(|| token.to_owned())
 }
 
 #[derive(Deserialize)]
@@ -56,7 +87,7 @@ struct HelloQuery {
 /// shows this computer knows the phone's token without giving the token or its hash away.
 async fn hello(State(app): State<AppHandle>, Query(query): Query<HelloQuery>) -> Response {
     match app.state::<Remote>().proofs(&query.nonce) {
-        Some(proofs) => (StatusCode::OK, [(header::CACHE_CONTROL, "no-store")], Json(json!({ "app": "silas", "proofs": proofs }))).into_response(),
+        Some((proofs, secure)) => (StatusCode::OK, [(header::CACHE_CONTROL, "no-store")], Json(json!({ "app": "silas", "proofs": proofs, "secure": secure }))).into_response(),
         None => error(StatusCode::BAD_REQUEST, "Bad nonce"),
     }
 }
@@ -68,8 +99,8 @@ struct PairRequest {
     name: String,
 }
 
-async fn pair(State(app): State<AppHandle>, Json(request): Json<PairRequest>) -> Response {
-    match app.state::<Remote>().pair(&request.code, &request.name) {
+async fn pair(State(app): State<AppHandle>, ConnectInfo(peer): ConnectInfo<Peer>, Json(request): Json<PairRequest>) -> Response {
+    match app.state::<Remote>().pair(&request.code, &request.name, peer.encrypted) {
         Ok(token) => (StatusCode::OK, [(header::CACHE_CONTROL, "no-store")], Json(json!({ "token": token }))).into_response(),
         Err(PairError::Wrong) => error(StatusCode::FORBIDDEN, "That code doesn't match. Check the code in Silas on your computer."),
         Err(PairError::NoCode) => error(
@@ -79,10 +110,7 @@ async fn pair(State(app): State<AppHandle>, Json(request): Json<PairRequest>) ->
     }
 }
 
-async fn invoke(State(app): State<AppHandle>, Path(command): Path<String>, headers: HeaderMap, body: Option<Json<Value>>) -> Response {
-    if signed_in(&app, &headers).is_none() {
-        return error(StatusCode::UNAUTHORIZED, "Pair this device again.");
-    }
+async fn invoke(State(app): State<AppHandle>, Path(command): Path<String>, body: Option<Json<Value>>) -> Response {
     let args = body.map_or(Value::Null, |Json(v)| v);
     match dispatch::run(&app, &command, &args).await {
         Ok(value) => (StatusCode::OK, [(header::CACHE_CONTROL, "no-store")], Json(value)).into_response(),
@@ -90,13 +118,10 @@ async fn invoke(State(app): State<AppHandle>, Path(command): Path<String>, heade
     }
 }
 
-async fn events(State(app): State<AppHandle>, headers: HeaderMap) -> Response {
-    let Some(token) = signed_in(&app, &headers) else {
-        return error(StatusCode::UNAUTHORIZED, "Pair this device again.");
-    };
+async fn events(State(app): State<AppHandle>, ConnectInfo(peer): ConnectInfo<Peer>, Extension(Paired(token)): Extension<Paired>) -> Response {
     let receiver = app.state::<Remote>().events.subscribe();
     let ticker = tokio::time::interval(Duration::from_secs(15));
-    let lines = stream::unfold((app, token, receiver, ticker, true), |(app, token, mut receiver, mut ticker, first)| async move {
+    let lines = stream::unfold((app, token, receiver, ticker, true), move |(app, token, mut receiver, mut ticker, first)| async move {
         if first {
             return Some((Ok::<_, std::convert::Infallible>(": open\n\n".to_owned()), (app, token, receiver, ticker, false)));
         }
@@ -107,7 +132,8 @@ async fn events(State(app): State<AppHandle>, headers: HeaderMap) -> Response {
                 Err(broadcast::error::RecvError::Closed) => return None,
             },
             _ = ticker.tick() => {
-                if !app.state::<Remote>().knows(&token) {
+                let remote = app.state::<Remote>();
+                if !remote.admits(peer) || !remote.knows(&token, peer) {
                     return None;
                 }
                 ": keep-alive\n\n".to_owned()

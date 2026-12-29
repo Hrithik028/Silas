@@ -12,15 +12,33 @@ public class AddressTest {
     @Test
     public void theComputersPairingCodeGivesItsAddressAndCode() {
         Address scanned = Address.parse("http://192.168.1.24:8740/#pair=123456");
-        assertEquals("http://192.168.1.24:8740", scanned.base);
+        assertEquals("https://192.168.1.24:8740", scanned.base);
         assertEquals("123456", scanned.code);
+        assertNull(scanned.key);
+        assertTrue(scanned.direct);
+        String key = "0123456789abcdef".repeat(4);
+        Address named = Address.parse("http://192.168.1.24:8740/?key=" + key + "#pair=123456");
+        assertEquals("https://192.168.1.24:8740", named.base);
+        assertEquals("123456", named.code);
+        assertEquals(key, named.key);
+        assertNull(Address.parse("http://192.168.1.24:8740/?key=short#pair=123456").key);
+    }
+
+    @Test
+    public void onlyAProxysOwnCertificateIsLeftToAnAuthority() {
+        for (String direct : new String[] {"10.0.0.5", "https://192.168.1.24:8740", "pc.x.ts.net", "https://pc.x.ts.net:8740", "https://my-pc:9000"}) {
+            assertTrue(direct, Address.parse(direct).direct);
+        }
+        for (String proxied : new String[] {"https://pc.x.ts.net", "https://pc.x.ts.net:8443", "https://silas.example.com", "https://silas.example.com:8740"}) {
+            assertFalse(proxied, Address.parse(proxied).direct);
+        }
     }
 
     @Test
     public void aTypedAddressNeedsNoSchemeOrPort() {
-        assertEquals("http://192.168.1.24:8740", Address.parse(" 192.168.1.24 ").base);
-        assertEquals("http://10.0.0.5:9000", Address.parse("10.0.0.5:9000").base);
-        assertEquals("http://my-pc:8740", Address.parse("My-PC").base);
+        assertEquals("https://192.168.1.24:8740", Address.parse(" 192.168.1.24 ").base);
+        assertEquals("https://10.0.0.5:9000", Address.parse("10.0.0.5:9000").base);
+        assertEquals("https://my-pc:8740", Address.parse("My-PC").base);
         assertEquals("https://pc.tail1234.ts.net", Address.parse("https://pc.tail1234.ts.net/").base);
         assertNull(Address.parse("10.0.0.5").code);
     }
@@ -45,8 +63,8 @@ public class AddressTest {
 
     @Test
     public void onlyARoutersAddressIsLookedForAgain() {
-        assertEquals(8740, Address.lanPort("http://192.168.1.24:8740"));
+        assertEquals(8740, Address.lanPort("https://192.168.1.24:8740"));
         assertEquals(-1, Address.lanPort("https://pc.tail1234.ts.net"));
-        assertEquals(-1, Address.lanPort("http://my-pc:8740"));
+        assertEquals(-1, Address.lanPort("https://my-pc:8740"));
     }
 }

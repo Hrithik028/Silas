@@ -102,6 +102,8 @@ fn newest(releases: Vec<Release>, current: &Version, required_asset: Option<&str
         })
 }
 
+const MOST_RELEASES: usize = 16 * 1024 * 1024;
+
 /// The newest published `silas-v*` release of `repository` that is newer than `current`.
 pub async fn check(client: &reqwest::Client, api_base: &str, repository: &str, current: &Version) -> Result<Option<Update>> {
     if !valid_repository(repository) {
@@ -119,7 +121,8 @@ pub async fn check(client: &reqwest::Client, api_base: &str, repository: &str, c
     if !response.status().is_success() {
         bail!("GitHub answered {} for the releases of {repository}", response.status());
     }
-    let releases: Vec<Release> = response.json().await.context("GitHub's release list was not readable")?;
+    let body = silas_ai::http::read_limited(response, MOST_RELEASES, "GitHub's release list is too long").await?;
+    let releases: Vec<Release> = serde_json::from_slice(&body).context("GitHub's release list was not readable")?;
     Ok(newest(releases, current, REQUIRED_ASSET))
 }
 
@@ -197,9 +200,14 @@ pub fn overview(data_dir: &Path) -> Overview {
     }
 }
 
+/// GitHub redirects a renamed repository, so redirects are followed, over HTTPS only.
+fn client() -> reqwest::Client {
+    reqwest::Client::builder().https_only(true).build().expect("the HTTP client configuration is static")
+}
+
 /// Checks GitHub right away, whatever the daily timer says.
 pub async fn check_now(app: &AppHandle, data_dir: &Path) -> Overview {
-    refresh(app, &reqwest::Client::new(), data_dir).await;
+    refresh(app, &client(), data_dir).await;
     overview(data_dir)
 }
 
@@ -214,7 +222,7 @@ pub fn start(app: &AppHandle, data_dir: PathBuf) {
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let client = reqwest::Client::new();
+        let client = client();
         tokio::time::sleep(FIRST_CHECK_AFTER).await;
         loop {
             refresh(&app, &client, &data_dir).await;

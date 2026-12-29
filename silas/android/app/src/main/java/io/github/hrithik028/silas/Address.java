@@ -8,21 +8,25 @@ import java.util.regex.Pattern;
 /** Where Silas answers on the computer, from a pairing code or typed by hand. */
 final class Address {
     static final int PORT = 8740;
+    private static final Pattern FINGERPRINT = Pattern.compile("(?:^|&)key=([0-9a-f]{64})(?:&|$)");
     private static final Pattern IPV4 = Pattern.compile("(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})");
 
     final String base;
     /** The six digits after {@code #pair=}, or null. */
     final String code;
+    /** The fingerprint of the computer's certificate from the pairing code, or null. */
+    final String key;
+    /** Silas itself answers here with its own certificate, not a proxy with one that an authority vouches for. */
+    final boolean direct;
 
-    private Address(String base, String code) {
+    private Address(String base, String code, String key, boolean direct) {
         this.base = base;
         this.code = code;
+        this.key = key;
+        this.direct = direct;
     }
 
-    /**
-     * Security invariant: plain HTTP is accepted only for addresses on a private network, so the pairing never
-     * crosses the internet unencrypted.
-     */
+    /** Takes plain HTTP addresses only on a private network; {@link Computer} encrypts the connection to them itself. */
     static Address parse(String text) {
         String typed = text.trim();
         URI uri;
@@ -41,10 +45,12 @@ final class Address {
             throw new IllegalArgumentException("Silas connects only over your own network or an https address.");
         }
         int port = uri.getPort();
-        if (port < 0 && scheme.equals("http")) port = PORT;
+        boolean direct = scheme.equals("http") || (port >= 0 && isPrivate(host) && (port == PORT || !host.endsWith(".ts.net")));
+        if (port < 0 && direct) port = PORT;
         String fragment = uri.getFragment();
         String code = fragment != null && fragment.matches("pair=\\d{6}") ? fragment.substring(5) : null;
-        return new Address(scheme + "://" + host + (port < 0 ? "" : ":" + port), code);
+        Matcher key = FINGERPRINT.matcher(uri.getQuery() == null ? "" : uri.getQuery());
+        return new Address("https://" + host + (port < 0 ? "" : ":" + port), code, key.find() ? key.group(1) : null, direct);
     }
 
     static boolean isPrivate(String host) {
@@ -69,6 +75,6 @@ final class Address {
     /** The port to look on when the computer got a new address, or -1 when this isn't an address a router hands out. */
     static int lanPort(String base) {
         URI uri = URI.create(base);
-        return "http".equals(uri.getScheme()) && IPV4.matcher(uri.getHost()).matches() ? uri.getPort() : -1;
+        return uri.getPort() > 0 && IPV4.matcher(uri.getHost()).matches() ? uri.getPort() : -1;
     }
 }

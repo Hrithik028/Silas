@@ -762,6 +762,7 @@ export interface RemoteDevice {
   name: string;
   pairedAt: number;
   lastSeenAt: number;
+  encrypted: boolean;
 }
 
 /** Phones and tablets that use Silas through this computer. */
@@ -786,6 +787,8 @@ export interface RemoteStatus {
   /** An SVG QR code that downloads the Android app. */
   appQrSvg: string | null;
   devices: RemoteDevice[];
+  /** Whether browsers on the network may connect without encryption. */
+  unencrypted: boolean;
   error: string | null;
 }
 
