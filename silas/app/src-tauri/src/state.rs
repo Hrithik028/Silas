@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use silas_ai::Action;
 use silas_ai::ConnectedTask;
 use silas_browser::Session;
+use silas_connectors::secret::Keychain;
 use silas_core::migration::Preview;
 use silas_core::model::{Attachment, Chat, Message, Provider, Workspace};
 use silas_core::{paths, Store};
@@ -17,6 +18,7 @@ use crate::browser::EmbeddedBrowsers;
 use crate::connections::Connections;
 use crate::dto::{ChatView, WorkspaceView};
 use crate::local_settings::LocalSettings;
+use crate::protection::{self, Protection};
 use crate::running::Replies;
 
 pub enum Pending {
@@ -38,6 +40,7 @@ pub struct BrowserEntry {
 pub struct AppState {
     pub data_dir: PathBuf,
     pub store: Arc<Store>,
+    pub protection: Protection,
     pub workspace: Mutex<Workspace>,
     /// Keys entered with "Use for this session"; never written anywhere.
     pub session_keys: Mutex<HashMap<Provider, String>>,
@@ -65,7 +68,9 @@ pub struct AppState {
 impl AppState {
     pub fn open() -> Result<Self> {
         let data_dir = paths::data_dir()?;
-        let store = Arc::new(Store::open(&paths::database_path()?)?);
+        let (store, protection) = protection::open(&paths::database_path()?, &Keychain)?;
+        let store = Arc::new(store);
+        protection::protect_files(&data_dir, &protection);
         if let Ok(legacy) = paths::legacy_workspace_json() {
             store.import_legacy_json(&legacy).context("Import the earlier workspace.json")?;
         }
@@ -74,6 +79,7 @@ impl AppState {
         crate::vault_gate::grant_existing_logins(&data_dir, &store, &bot_ids).context("Give earlier vault logins to the bots")?;
         Ok(Self {
             store,
+            protection,
             workspace: Mutex::new(workspace),
             session_keys: Mutex::default(),
             replies: Replies::default(),

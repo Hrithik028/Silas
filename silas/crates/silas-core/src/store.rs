@@ -12,6 +12,7 @@ use serde::{de::DeserializeOwned, Serialize};
 use crate::model::{
     Autonomy, Bot, BotConnection, Chat, Message, MigrationRecord, Workspace, SCHEMA_VERSION,
 };
+use crate::sealed::DataKey;
 
 pub const DB_FILE: &str = "silas.db";
 
@@ -149,6 +150,15 @@ impl Store {
     /// Opens or creates the SQLite database at `path` (normally `data_dir()/silas.db`),
     /// creating parent folders and applying the schema.
     pub fn open(path: &Path) -> Result<Store> {
+        Self::open_with(path, None)
+    }
+
+    /// `open` for a database that is, or will be, encrypted with `key`.
+    pub fn open_encrypted(path: &Path, key: &DataKey) -> Result<Store> {
+        Self::open_with(path, Some(key))
+    }
+
+    fn open_with(path: &Path, key: Option<&DataKey>) -> Result<Store> {
         if let Some(parent) = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -157,6 +167,9 @@ impl Store {
         }
         let mut connection =
             Connection::open(path).with_context(|| format!("Open {}", path.display()))?;
+        if let Some(key) = key {
+            key.unlock(&connection)?;
+        }
         connection.busy_timeout(Duration::from_secs(5))?;
         let mode: String =
             connection.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;

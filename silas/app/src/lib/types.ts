@@ -774,6 +774,15 @@ export interface SpeechStatus {
   downloadBytes: number;
 }
 
+/** How the chats and memory on this computer are protected. */
+export interface StorageStatus {
+  state: "encrypted" | "plain" | "locked";
+  /** The next start removes what still lies outside the encryption. */
+  finishing: boolean;
+  /** Why the chats are not encrypted. */
+  reason: string | null;
+}
+
 export interface RemoteStatus {
   enabled: boolean;
   running: boolean;

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use silas_core::model::Attachment;
+use silas_core::{model::Attachment, sealed};
 
 use crate::state::new_id;
 
@@ -211,6 +211,7 @@ fn store(data_dir: &Path, name: &str, write: impl FnOnce(&Path) -> Result<u64>) 
     let size = write(&path)?;
     let mime = mime_of(&name).to_owned();
     let text = extract_text(&path, &mime);
+    sealed::seal_file(&path).context("Encrypt the attached file")?;
     Ok(Attachment { id, name, path: path.to_string_lossy().into_owned(), mime, size, text })
 }
 
@@ -252,7 +253,7 @@ pub fn image_data_url(data_dir: &Path, path: &str) -> Result<String> {
     let path = stored_path(data_dir, path)?;
     let mime = mime_of(&path.to_string_lossy());
     ensure!(mime.starts_with("image/"), "This attachment is not an image.");
-    Ok(format!("data:{mime};base64,{}", STANDARD.encode(std::fs::read(path)?)))
+    Ok(format!("data:{mime};base64,{}", STANDARD.encode(sealed::read_file(&path)?)))
 }
 
 #[cfg(test)]

@@ -26,7 +26,8 @@ depend sideways except `silas-browser` -> `silas-connectors` for vault lookups.
   `MigrationRecord`. Field additions must be `#[serde(default)]`; no renames or removals.
   `Provider` gains `OpenRouter` and `OpenAiCompatible` (with `BotConnection.base_url: String`).
 - `store::Store`
-  - `Store::open(path: &Path) -> Result<Store>` opens or creates `silas.db` (SQLite, WAL).
+  - `Store::open(path: &Path) -> Result<Store>` opens or creates `silas.db` (SQLite, WAL);
+    `Store::open_encrypted(path, &DataKey)` does so for an encrypted one, which is what the app uses.
   - `load(&self) -> Result<Workspace>`; `save(&self, &Workspace) -> Result<()>` (one transaction).
   - `append_message(&self, chat_id: &str, &Message) -> Result<()>`; `upsert_chat`, `upsert_bot`,
     `delete_chat`.
@@ -438,3 +439,16 @@ New code goes in new files you own.
   servers and MCP connectors.
 - `silas_ai::http::service_client` is the client for an online service with a token: HTTPS only, and no redirects.
 - Disconnecting Google also revokes the sign-in at Google (`gmail::disconnect`).
+
+# What is stored on this computer
+
+- `silas.db` (chats, memory, routines, pages) is encrypted with SQLCipher, and files sent in chats with AES-256-GCM
+  (`silas_core::sealed`). The random 256-bit key is in the keychain as `Silas/Data/Key`; its text is the recovery key that
+  Settings > Vault shows on this computer only.
+- `app/protection` encrypts a plain database at start: it writes an encrypted copy, checks and compares it, then swaps the
+  two. `silas.db.plain` and `silas.db.key` stay until the next start finds the key in the keychain, and are then deleted.
+  Any failure leaves the plain database in use, and Settings > Vault says why.
+- Without the key, Silas asks for the recovery key and changes nothing until it opens the database.
+- Another program (an attached file's own app, the Codex program for pictures) gets a readable copy in `opened/`, which is
+  emptied at every start.
+- Not encrypted: the files folder shared with the bots, written skills (`bots/<id>/skills`) and small settings files.

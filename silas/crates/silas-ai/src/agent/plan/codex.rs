@@ -203,7 +203,7 @@ impl Session for Codex {
     }
 
     fn say(&mut self, text: &str, images: &[Image]) {
-        let mut input: Vec<Value> = images.iter().map(|image| json!({"type": "localImage", "path": image.path})).collect();
+        let mut input: Vec<Value> = images.iter().map(|image| json!({"type": "localImage", "path": image.readable_path()})).collect();
         input.push(json!({"type": "text", "text": text, "text_elements": []}));
         self.unread.push(Value::Array(input.clone()));
         match self.turn.clone() {

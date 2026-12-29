@@ -36,6 +36,8 @@ import { createApps } from "./apps";
 import { addPageCards, newPage, pagesMock } from "./pages";
 
 const params = new URLSearchParams(location.search);
+let storage: "encrypted" | "plain" | "locked" = params.has("locked") ? "locked" : params.has("plain") ? "plain" : "encrypted";
+const RECOVERY_KEY = "1F9C02AB-77E0D4C1-0B5A3E92-C6D81F47-A90E5B33-24F7C8D6-5E1B90AF-D37264E8";
 
 let userName = "";
 const MOCK_MOVE_PROMPT = `I'm moving you to another assistant app called Silas and need a complete, machine-readable copy of your setup.
@@ -856,7 +858,19 @@ mockIPC(
   async (cmd, raw) => {
     const args = (raw ?? {}) as Record<string, any>;
     switch (cmd) {
+      case "storage_status":
+        return { state: storage, finishing: params.has("finishing"), reason: storage === "plain" ? "Read the system keychain: it is locked." : null };
+      case "storage_recovery_key":
+        return RECOVERY_KEY;
+      case "storage_unlock":
+        if (args.recovery !== RECOVERY_KEY) throw "This recovery key does not open these chats.";
+        storage = "encrypted";
+        return null;
+      case "storage_start_over":
+        storage = "encrypted";
+        return null;
       case "workspace_load":
+        if (storage === "locked") throw "Your chats are encrypted, and the key kept in this computer's keychain is missing or no longer fits.";
         if (params.has("slow")) await new Promise((done) => setTimeout(done, Number(params.get("slow")) || 20_000));
         return workspace;
       case "profile_get":

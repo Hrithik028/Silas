@@ -40,6 +40,7 @@ import type {
   ProviderId,
   ProviderStatus,
   RemoteStatus,
+  StorageStatus,
   SandboxStatus,
   AppsStatus,
   ReplyDelta,
@@ -287,6 +288,11 @@ export const api = {
   telegramNewLink: () => invoke<TelegramStatus>("telegram_new_link"),
   telegramAlertsSet: (on: boolean) => invoke<TelegramStatus>("telegram_alerts_set", { on }),
   telegramDisconnect: () => invoke<TelegramStatus>("telegram_disconnect"),
+
+  storageStatus: () => invoke<StorageStatus>("storage_status"),
+  storageRecoveryKey: () => invoke<string>("storage_recovery_key"),
+  storageUnlock: (recovery: string) => invoke<void>("storage_unlock", { recovery }),
+  storageStartOver: () => invoke<void>("storage_start_over"),
 
   remoteStatus: () => invoke<RemoteStatus>("remote_status"),
   remoteSetEnabled: (enabled: boolean) => invoke<RemoteStatus>("remote_set_enabled", { enabled }),

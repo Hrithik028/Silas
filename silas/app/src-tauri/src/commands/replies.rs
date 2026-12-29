@@ -17,6 +17,7 @@ use silas_connectors::{gmail, jobs};
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_opener::OpenerExt;
 
+use silas_core::sealed;
 use crate::approval::AppApprover;
 use crate::attachments;
 use crate::dto::{message_view, AttachmentView, MessageView, ProposedAction, ReplyDelta, ReplyDone, ReplyError, ReplyPickedUp, ToolEvent, WorkspaceView};
@@ -695,7 +696,7 @@ pub async fn attachment_image(shared: State<'_, Shared>, path: String) -> Res<St
 #[tauri::command]
 pub async fn attachment_open(app: AppHandle, shared: State<'_, Shared>, path: String) -> Res<()> {
     let state = shared.get()?;
-    let path = attachments::stored_path(&state.data_dir, &path).map_err(text)?;
+    let path = attachments::stored_path(&state.data_dir, &path).and_then(|path| sealed::readable_copy(&path)).map_err(text)?;
     app.opener().open_path(path.to_string_lossy(), None::<&str>).map_err(|e| e.to_string())
 }
 

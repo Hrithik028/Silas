@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { api } from "./lib/api";
   import { app } from "./lib/state.svelte";
   import { loadProgress } from "./lib/onboarding";
   import { phone } from "./lib/phone.svelte";
@@ -8,12 +9,14 @@
   import Brand from "./components/Brand.svelte";
   import Loading from "./components/Loading.svelte";
   import Onboarding from "./components/Onboarding.svelte";
+  import Unlock from "./components/Unlock.svelte";
   import Shell from "./components/Shell.svelte";
 
   /** Long enough to read as a screen rather than a flash when the workspace opens instantly. */
   const LOADING_MS = 1400;
 
   let onboarding = $state<boolean | null>(null);
+  let locked = $state(false);
 
   $effect(() => {
     void app.activeChat?.id;
@@ -38,6 +41,7 @@
   async function open() {
     const shown = new Promise((resolve) => setTimeout(resolve, LOADING_MS));
     await app.boot();
+    locked = app.bootError !== null && !remote.active && (await api.storageStatus().then((s) => s.state === "locked", () => false));
     if (app.booted && !app.reducedMotion) await shown;
     onboarding = !app.profile || loadProgress() !== null;
   }
@@ -50,7 +54,9 @@
 </script>
 
 <div class="root" class:reduced={app.reducedMotion}>
-  {#if app.bootError}
+  {#if app.bootError && locked}
+    <Unlock onOpen={retry} />
+  {:else if app.bootError}
     <div class="splash">
       <Brand size={56} />
       <h1>Couldn’t open your workspace</h1>
