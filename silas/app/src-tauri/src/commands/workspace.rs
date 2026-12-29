@@ -10,7 +10,7 @@ use silas_core::{bot_move, prompt_import, skills};
 use silas_core::{import, paths, profile};
 use tauri::State;
 
-use crate::dto::{MigrationView, ProfileView, WorkspaceView};
+use crate::dto::{MigrationView, ProfileView, SettingsView, WorkspaceView};
 use crate::state::{lock, new_id, text, AppState, Res, Shared};
 
 #[tauri::command]
@@ -67,65 +67,66 @@ pub struct Settings {
 }
 
 #[tauri::command]
-pub async fn settings_update(shared: State<'_, Shared>, settings: Settings) -> Res<WorkspaceView> {
+pub async fn settings_update(shared: State<'_, Shared>, settings: Settings) -> Res<SettingsView> {
     let state = shared.get()?;
     let mut ws = state.ws();
-    let before = ws.clone();
+    let mut next = Workspace {
+        openai_default_model: ws.openai_default_model.clone(),
+        job_folder: ws.job_folder.clone(),
+        reduced_motion: ws.reduced_motion,
+        seen_hints: ws.seen_hints.clone(),
+        ..Workspace::default()
+    };
     if let Some(value) = settings.reduced_motion {
-        ws.reduced_motion = value;
+        next.reduced_motion = value;
     }
     if let Some(model) = settings.openai_default_model {
-        ws.openai_default_model = model.trim().to_owned();
+        next.openai_default_model = model.trim().to_owned();
     }
     if let Some(folder) = settings.job_folder {
-        if !folder.is_empty() && !PathBuf::from(&folder).is_dir() {
-            return Err("Choose an existing folder.".into());
-        }
-        ws.job_folder = folder;
+        next.job_folder = existing_folder(folder)?;
     }
-    let local_change = settings.external_browser.is_some()
-        || settings.sign_up_email.is_some()
-        || settings.save_typed_passwords.is_some()
-        || settings.bot_files.is_some()
-        || settings.files_folder.is_some();
-    if local_change {
-        let mut local = lock(&state.local);
-        let mut next = local.clone();
-        if let Some(external_browser) = settings.external_browser {
-            next.external_browser = external_browser;
-        }
-        if let Some(email) = settings.sign_up_email {
-            let email = email.trim();
-            if !email.is_empty() && !email.contains('@') {
-                return Err("Enter an email address, such as you@example.com.".into());
-            }
-            next.sign_up_email = email.to_owned();
-        }
-        if let Some(save) = settings.save_typed_passwords {
-            next.save_typed_passwords = save;
-        }
-        if let Some(on) = settings.bot_files {
-            next.bot_files = on;
-        }
-        if let Some(folder) = settings.files_folder {
-            if !folder.is_empty() && !PathBuf::from(&folder).is_dir() {
-                return Err("Choose an existing folder.".into());
-            }
-            next.files_folder = folder;
-        }
-        next.save(&state.data_dir).map_err(text)?;
-        *local = next;
+    if let Some(hint) = settings.seen_hint.filter(|hint| !next.seen_hints.contains(hint)) {
+        next.seen_hints.push(hint);
     }
-    if let Some(hint) = settings.seen_hint {
-        if !ws.seen_hints.contains(&hint) {
-            ws.seen_hints.push(hint);
+    let mut local = lock(&state.local);
+    let mut next_local = local.clone();
+    if let Some(external_browser) = settings.external_browser {
+        next_local.external_browser = external_browser;
+    }
+    if let Some(email) = settings.sign_up_email {
+        let email = email.trim();
+        if !email.is_empty() && !email.contains('@') {
+            return Err("Enter an email address, such as you@example.com.".into());
         }
+        next_local.sign_up_email = email.to_owned();
     }
-    if let Err(error) = state.store.save(&ws) {
-        *ws = before;
-        return Err(text(error));
+    if let Some(save) = settings.save_typed_passwords {
+        next_local.save_typed_passwords = save;
     }
-    Ok(state.view(&ws))
+    if let Some(on) = settings.bot_files {
+        next_local.bot_files = on;
+    }
+    if let Some(folder) = settings.files_folder {
+        next_local.files_folder = existing_folder(folder)?;
+    }
+    if next_local != *local {
+        next_local.save(&state.data_dir).map_err(text)?;
+        *local = next_local;
+    }
+    state.store.save_settings(&next).map_err(text)?;
+    ws.openai_default_model = next.openai_default_model;
+    ws.job_folder = next.job_folder;
+    ws.reduced_motion = next.reduced_motion;
+    ws.seen_hints = next.seen_hints;
+    Ok(SettingsView::new(&ws, &local))
+}
+
+fn existing_folder(folder: String) -> Res<String> {
+    if !folder.is_empty() && !PathBuf::from(&folder).is_dir() {
+        return Err("Choose an existing folder.".into());
+    }
+    Ok(folder)
 }
 
 #[derive(Serialize)]

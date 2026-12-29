@@ -26,7 +26,9 @@
 
   let { chat, onRetry }: { chat: Chat; onRetry: () => void } = $props();
 
-  const PAGE = 100;
+  const PAGE = 40;
+  /** How far from the top, in pixels, older messages begin to load. */
+  const NEAR_TOP = 900;
   const openedAt = Date.now();
 
   let scroller = $state<HTMLDivElement>();
@@ -35,10 +37,11 @@
   let stuck = true;
   let lastTop = 0;
   let showLatest = $state(false);
-  let pages = $state(1);
 
   const visible = $derived(chat.messages.filter((m) => isConversationMessage(m) || (chat.isGroup && isRoomRow(m))));
-  const start = $derived(Math.max(0, visible.length - PAGE * pages));
+  /** The first message shown. It stays put as messages arrive, so what is being read does not move. */
+  let first = $state(untrack(() => Math.max(0, visible.length - PAGE)));
+  const start = $derived(Math.min(first, Math.max(0, visible.length - PAGE)));
   const shown = $derived(visible.slice(start));
   const reply = $derived(app.replies[chat.id]);
   /** Messages the running reply has not read stay below what it is doing. */
@@ -55,12 +58,14 @@
   const approvals = $derived(app.approvals[chat.id] ?? []);
   const rows = $derived((app.tools[chat.id] ?? []).filter((r) => !chat.isGroup || !ROOM_TOOLS.has(r.name)));
   const rowsAfter = $derived.by(() => {
-    const shownIds = new Set(shown.map((m) => m.id));
     const byMessage = new Map<string, ToolRow[]>();
     const loose: ToolRow[] = [];
+    if (!rows.length) return { byMessage, loose };
+    const shownIds = new Set(shown.map((m) => m.id));
+    const known = new Set(visible.map((m) => m.id));
     for (const row of rows) {
       if (row.after && shownIds.has(row.after)) byMessage.set(row.after, [...(byMessage.get(row.after) ?? []), row]);
-      else if (!row.after || !visible.some((m) => m.id === row.after)) loose.push(row);
+      else if (!row.after || !known.has(row.after)) loose.push(row);
     }
     return { byMessage, loose };
   });
@@ -95,7 +100,10 @@
     if (!scroller) return;
     const distance = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
     if (distance < 48) stuck = true;
-    else if (scroller.scrollTop < lastTop) stuck = false;
+    else if (scroller.scrollTop < lastTop) {
+      stuck = false;
+      if (scroller.scrollTop < NEAR_TOP && start > 0) void older();
+    }
     lastTop = scroller.scrollTop;
     showLatest = distance > scroller.clientHeight * 0.75;
   }
@@ -104,12 +112,17 @@
     scroller?.scrollTo({ top: scroller.scrollHeight, behavior: smooth && !app.reducedMotion ? "smooth" : "auto" });
   }
 
+  let loadingOlder = false;
+
   async function older() {
-    if (!scroller) return;
+    if (!scroller || loadingOlder) return;
+    loadingOlder = true;
     const before = scroller.scrollHeight;
-    pages += 1;
+    first = Math.max(0, start - PAGE);
     await tick();
     scroller.scrollTop += scroller.scrollHeight - before;
+    lastTop = scroller.scrollTop;
+    loadingOlder = false;
   }
 
   let query = $state("");
@@ -126,7 +139,7 @@
   async function show(id: string): Promise<boolean> {
     const index = visible.findIndex((m) => m.id === id);
     if (index < 0) return false;
-    pages = Math.max(pages, Math.ceil((visible.length - index) / PAGE));
+    first = Math.min(start, Math.max(0, index - PAGE / 4));
     await tick();
     stuck = false;
     element(id)?.scrollIntoView({ block: "center" });
@@ -189,7 +202,7 @@
 
   /** Marks the found words without touching the rendered Markdown. */
   $effect(() => {
-    void [shown, pages];
+    void shown;
     const words = wanted;
     const id = current;
     if (!column || !("highlights" in CSS)) return;
@@ -308,7 +321,7 @@
         <span class="gutter"><BotAvatar index={avatarFor(reply.botId)} size={36} motion={app.chatMotion(chat.id)} /></span>
         <div class="content streaming">
           {#if chat.isGroup && reply.botId}<span class="speaker">{app.bot(reply.botId)?.name}</span>{/if}
-          <Markdown text={reply.partial} />
+          <Markdown text={reply.partial} growing />
         </div>
       </div>
     {:else if typing}

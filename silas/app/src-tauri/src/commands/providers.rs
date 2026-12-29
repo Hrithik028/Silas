@@ -79,16 +79,15 @@ pub async fn providers_status(shared: State<'_, Shared>) -> Res<Vec<ProviderStat
     let state = shared.get()?;
     let (ollama, lm_studio, ()) =
         tokio::join!(models::local_server_running(Provider::Ollama), models::local_server_running(Provider::LmStudio), subscription::check_tools(ALL));
-    let mut out = Vec::with_capacity(ALL.len());
-    for provider in ALL {
+    let statuses = ALL.map(|provider| {
         let running = match provider {
             Provider::Ollama => ollama,
             Provider::LmStudio => lm_studio,
             _ => false,
         };
-        out.push(status(&state, provider, running).await);
-    }
-    Ok(out)
+        status(&state, provider, running)
+    });
+    Ok(futures_util::future::join_all(statuses).await)
 }
 
 fn require_api(provider: Provider) -> Res<()> {

@@ -93,15 +93,18 @@ export function stripMarkdown(text: string): string {
     .trim();
 }
 
+const CLOCK = new Intl.DateTimeFormat([], { hour: "numeric", minute: "2-digit" });
+const WEEKDAY = new Intl.DateTimeFormat([], { weekday: "short" });
+const SHORT_DATE = new Intl.DateTimeFormat([], { month: "short", day: "numeric" });
+const LONG_DATE = new Intl.DateTimeFormat([], { weekday: "long", month: "long", day: "numeric" });
+
 export function timeLabel(at: number): string {
   if (!at) return "";
   const date = new Date(at);
   const now = new Date();
-  const sameDay = date.toDateString() === now.toDateString();
-  if (sameDay) return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (date.toDateString() === now.toDateString()) return CLOCK.format(date);
   const days = (now.getTime() - at) / 86_400_000;
-  if (days < 6) return date.toLocaleDateString([], { weekday: "short" });
-  return date.toLocaleDateString([], { month: "short", day: "numeric" });
+  return (days < 6 ? WEEKDAY : SHORT_DATE).format(date);
 }
 
 export function dayDivider(previous: Message | undefined, current: Message): string | null {
@@ -110,8 +113,7 @@ export function dayDivider(previous: Message | undefined, current: Message): str
     if (new Date(previous.at).toDateString() === new Date(current.at).toDateString()) return null;
   }
   const date = new Date(current.at);
-  const day = date.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" });
-  return `${day} · ${date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
+  return `${LONG_DATE.format(date)} · ${CLOCK.format(date)}`;
 }
 
 export interface Starter {

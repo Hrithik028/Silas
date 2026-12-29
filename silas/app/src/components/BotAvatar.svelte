@@ -216,6 +216,10 @@
     animation: float 6s ease-in-out var(--delay) infinite;
   }
 
+  :global(.away) .avatar.idle :global(*) {
+    animation-play-state: paused;
+  }
+
   .eyes {
     transform-box: fill-box;
     transform-origin: 50% 50%;

@@ -1,11 +1,12 @@
 <script lang="ts">
   import { externalLinks } from "../lib/links";
-  import { renderMarkdown, renderPlain } from "../lib/markdown";
+  import { renderBlocks, renderMarkdown, renderPlain } from "../lib/markdown";
   import { app } from "../lib/state.svelte";
 
-  let { text, plain = false }: { text: string; plain?: boolean } = $props();
+  /** `growing` is a reply that is still being written. */
+  let { text, plain = false, growing = false }: { text: string; plain?: boolean; growing?: boolean } = $props();
 
-  const html = $derived(plain ? renderPlain(text) : renderMarkdown(text));
+  const parts = $derived(growing ? renderBlocks(text) : [plain ? renderPlain(text) : renderMarkdown(text)]);
 
   async function onClick(event: MouseEvent) {
     const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-copy]");
@@ -27,7 +28,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="md selectable" use:externalLinks={(url) => app.openLink(url)} onclick={onClick}>
-  {@html html}
+  {#each parts as html, i (i)}{@html html}{/each}
 </div>
 
 <style>

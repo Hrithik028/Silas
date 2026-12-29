@@ -4,15 +4,14 @@
   import ChatView from "./ChatView.svelte";
   import GroupView from "./GroupView.svelte";
   import BotPanel from "./BotPanel.svelte";
-  import BrowserPane from "./BrowserPane.svelte";
-  import PagePane from "./PagePane.svelte";
-  import Settings from "./settings/Settings.svelte";
-  import NewBotDialog from "./NewBotDialog.svelte";
-  import BrowserDialog from "./BrowserDialog.svelte";
+  import Lazy from "./Lazy.svelte";
   import Toasts from "./Toasts.svelte";
   import EmptyState from "./EmptyState.svelte";
   import ShortcutsSheet from "./ShortcutsSheet.svelte";
-  import RoutinesScreen from "./routines/RoutinesScreen.svelte";
+  import { onMount } from "svelte";
+  import { preload, screens } from "../lib/screens";
+
+  onMount(preload);
 
   let width = $state(window.innerWidth);
   const docked = $derived(width >= 1100);
@@ -44,9 +43,9 @@
   <Sidebar />
   <main class="main">
     {#if app.view === "settings"}
-      <Settings />
+      <Lazy load={screens.settings} props={{}} />
     {:else if app.view === "routines"}
-      <RoutinesScreen />
+      <Lazy load={screens.routines} props={{}} />
     {:else if chat?.isGroup}
       {#key chat.id}<GroupView {chat} />{/key}
     {:else if chat}
@@ -61,13 +60,13 @@
     {#if !docked}
       <button class="scrim" aria-label="Close browser" onclick={() => (app.paneOpen = false)}></button>
     {/if}
-    {#key app.panelBot.id}<BrowserPane bot={app.panelBot} {chat} drawer={!docked} />{/key}
+    {#key app.panelBot.id}<Lazy load={screens.browser} props={{ bot: app.panelBot, chat, drawer: !docked }} />{/key}
   {/if}
   {#if showPage && app.pageOpen}
     {#if !docked}
       <button class="scrim" aria-label="Close page" onclick={() => (app.pageOpen = null)}></button>
     {/if}
-    {#key app.pageOpen}<PagePane id={app.pageOpen} {chat} drawer={!docked} />{/key}
+    {#key app.pageOpen}<Lazy load={screens.page} props={{ id: app.pageOpen, chat, drawer: !docked }} />{/key}
   {/if}
   {#if showPanel && app.panelBot}
     {#if !docked}
@@ -79,8 +78,8 @@
   {/if}
 </div>
 
-{#if app.newBotOpen}<NewBotDialog />{/if}
-{#if app.browserDialog}<BrowserDialog />{/if}
+{#if app.newBotOpen}<Lazy load={screens.newBot} props={{}} />{/if}
+{#if app.browserDialog}<Lazy load={screens.browserDialog} props={{}} />{/if}
 <Toasts />
 <ShortcutsSheet />
 

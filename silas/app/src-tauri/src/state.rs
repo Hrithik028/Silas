@@ -103,17 +103,9 @@ impl AppState {
     }
 
     pub fn view(&self, workspace: &Workspace) -> WorkspaceView {
-        let local = lock(&self.local).clone();
-        let mut view = WorkspaceView::from(workspace);
+        let mut view = WorkspaceView::new(workspace, &lock(&self.local));
         view.chats.iter_mut().for_each(|chat| self.mark_waiting(chat));
-        WorkspaceView {
-            external_browser: local.external_browser,
-            sign_up_email: local.sign_up_email,
-            save_typed_passwords: local.save_typed_passwords,
-            bot_files: local.bot_files,
-            files_folder: local.files_folder,
-            ..view
-        }
+        view
     }
 
     /// The name bots call the person by: the one set in Settings > You, else this device's profile name.
@@ -152,10 +144,8 @@ impl AppState {
 fn place(store: &Store, chat: &mut Chat, message: Message, next: Option<&str>) -> Result<Message> {
     match chat.messages.iter().position(|m| Some(m.id.as_str()) == next) {
         Some(position) => {
-            let mut changed = chat.clone();
-            changed.messages.insert(position, message.clone());
-            store.upsert_chat(&changed)?;
-            *chat = changed;
+            store.insert_message_before(&chat.id, &message, &chat.messages[position].id)?;
+            chat.messages.insert(position, message.clone());
         }
         None => {
             store.append_message(&chat.id, &message)?;

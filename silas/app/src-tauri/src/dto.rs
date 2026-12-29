@@ -6,6 +6,8 @@ use silas_ai::ConnectedTask;
 use silas_core::memory::MemoryNote;
 use silas_core::model::{Attachment, Autonomy, Bot, BotConnection, Chat, Message, MigrationRecord, Provider, Quote, Routine, Shelf, Workspace};
 
+use crate::local_settings::LocalSettings;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionView {
@@ -232,6 +234,13 @@ pub struct WorkspaceView {
     pub chats: Vec<ChatView>,
     pub routines: Vec<RoutineView>,
     pub migrations: Vec<MigrationView>,
+    #[serde(flatten)]
+    pub settings: SettingsView,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsView {
     pub openai_default_model: String,
     pub job_folder: String,
     pub reduced_motion: bool,
@@ -244,22 +253,30 @@ pub struct WorkspaceView {
     pub files_folder: String,
 }
 
-impl From<&Workspace> for WorkspaceView {
-    fn from(w: &Workspace) -> Self {
+impl SettingsView {
+    pub fn new(w: &Workspace, local: &LocalSettings) -> Self {
+        Self {
+            openai_default_model: w.openai_default_model.clone(),
+            job_folder: w.job_folder.clone(),
+            reduced_motion: w.reduced_motion,
+            seen_hints: w.seen_hints.clone(),
+            external_browser: local.external_browser,
+            sign_up_email: local.sign_up_email.clone(),
+            save_typed_passwords: local.save_typed_passwords,
+            bot_files: local.bot_files,
+            files_folder: local.files_folder.clone(),
+        }
+    }
+}
+
+impl WorkspaceView {
+    pub fn new(w: &Workspace, local: &LocalSettings) -> Self {
         Self {
             bots: w.bots.iter().map(BotView::from).collect(),
             chats: w.chats.iter().map(|c| chat_view(c, &w.bots)).collect(),
             routines: w.routines.iter().map(RoutineView::from).collect(),
             migrations: w.migrations.iter().map(MigrationView::from).collect(),
-            openai_default_model: w.openai_default_model.clone(),
-            job_folder: w.job_folder.clone(),
-            reduced_motion: w.reduced_motion,
-            seen_hints: w.seen_hints.clone(),
-            external_browser: false,
-            sign_up_email: String::new(),
-            save_typed_passwords: true,
-            bot_files: true,
-            files_folder: String::new(),
+            settings: SettingsView::new(w, local),
         }
     }
 }

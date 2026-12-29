@@ -99,6 +99,17 @@ struct Checked {
     tools: bool,
 }
 
+/// How long an earlier look at a plan's sign-in is trusted while its saved sign-in stays the same.
+const LOGIN_AGE: Duration = Duration::from_secs(10 * 60);
+
+/// A plan sign-in the program confirmed, with the files that decided it.
+struct SignedIn {
+    files: Vec<Option<(SystemTime, u64)>>,
+    at: Instant,
+}
+
+static SIGNED_IN: LazyLock<Mutex<HashMap<PathBuf, SignedIn>>> = LazyLock::new(Mutex::default);
+
 static CHECKED: LazyLock<Mutex<HashMap<PathBuf, Checked>>> = LazyLock::new(Mutex::default);
 
 fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
@@ -192,6 +203,7 @@ fn plan_command(program: &Path) -> Command {
 
 /// Opens the CLI's own interactive sign-in; it opens the browser and finishes on its own.
 pub async fn sign_in(provider: Provider) -> Result<()> {
+    forget_login(provider);
     let mut command = client(provider)?;
     match provider {
         Provider::ChatGptPlan => command.arg("login"),
@@ -281,8 +293,50 @@ fn is_plan_login(provider: Provider, stdout: &str, stderr: &str) -> bool {
     }
 }
 
+/// The files where a program keeps its sign-in, the sign-in itself first. The first is missing when
+/// the program uses the system keychain, whose changes cannot be seen from here.
+fn login_files(provider: Provider) -> Vec<PathBuf> {
+    let folder = |variable: &str, name: &str| {
+        let home = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+        env::var_os(variable).map(PathBuf::from).or_else(|| Some(Path::new(&home?).join(name)))
+    };
+    let (folder, names) = match provider {
+        Provider::ChatGptPlan => (folder("CODEX_HOME", ".codex"), ["auth.json", "config.toml"]),
+        _ => (folder("CLAUDE_CONFIG_DIR", ".claude"), [".credentials.json", "settings.json"]),
+    };
+    folder.map(|folder| names.map(|name| folder.join(name)).to_vec()).unwrap_or_default()
+}
+
+fn login_stamps(provider: Provider) -> Vec<Option<(SystemTime, u64)>> {
+    login_files(provider).iter().map(|file| file_stamp(file)).collect()
+}
+
+fn forget_login(provider: Provider) {
+    if let Ok(Some(path)) = cli_path(provider) {
+        SIGNED_IN.lock().unwrap_or_else(PoisonError::into_inner).remove(&path);
+    }
+}
+
+/// Like [`check_login`], but trusts a recent answer while the saved sign-in is unchanged.
+pub(crate) async fn ensure_login(provider: Provider) -> Result<()> {
+    let files = login_stamps(provider);
+    let known = cli_path(provider)?.is_some_and(|path| {
+        let signed_in = SIGNED_IN.lock().unwrap_or_else(PoisonError::into_inner);
+        signed_in.get(&path).is_some_and(|seen| {
+            files.first().is_some_and(Option::is_some) && seen.files == files && seen.at.elapsed() < LOGIN_AGE
+        })
+    });
+    if known {
+        Ok(())
+    } else {
+        check_login(provider).await
+    }
+}
+
 /// Succeeds only for a plan sign-in; an API-key login would bill usage instead of the plan.
 pub async fn check_login(provider: Provider) -> Result<()> {
+    forget_login(provider);
+    let files = login_stamps(provider);
     let mut command = client(provider)?;
     if provider == Provider::ChatGptPlan {
         command.args(["login", "status"]);
@@ -296,6 +350,10 @@ pub async fn check_login(provider: Provider) -> Result<()> {
         "Sign in with your {} account in Providers, then retry.",
         provider.label()
     );
+    if let Some(path) = cli_path(provider)? {
+        let seen = SignedIn { files, at: Instant::now() };
+        SIGNED_IN.lock().unwrap_or_else(PoisonError::into_inner).insert(path, seen);
+    }
     Ok(())
 }
 
@@ -385,6 +443,7 @@ fn reply_args(provider: Provider, model: &str) -> Vec<String> {
 }
 
 pub(crate) fn failure(provider: Provider, stdout: &str, stderr: &str) -> anyhow::Error {
+    forget_login(provider);
     let diagnostics = format!("{stdout}\n{stderr}").to_lowercase();
     let label = provider.label();
     if ["rate limit", "usage limit", "usagelimitexceeded", "ratelimitexceeded", "quota exceeded", "insufficient_quota"].iter().any(|term| diagnostics.contains(term)) {
@@ -435,7 +494,7 @@ pub async fn reply(
         "Reply to the last user message in this conversation. Return the reply in Markdown. Do not use tools.\n{}",
         serde_json::to_string(&turns)?
     );
-    check_login(provider).await?;
+    ensure_login(provider).await?;
     let dir = tempfile::tempdir()?;
     let mut command = client(provider)?;
     let (args, input) = with_images(provider, reply_args(provider, model), prompt, &images::latest(history));

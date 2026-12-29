@@ -341,6 +341,26 @@ mod old_program {
         let outcome = agent::run(request, &host, &Approval::new(true), &NoInbox, |_| {}).await.unwrap();
         assert_eq!(outcome.text, "Only chatting.");
         assert!(outcome.steps.is_empty());
+
+        // With a saved sign-in, only a changed one makes the program confirm it again.
+        let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+        let asked = || std::fs::read_to_string(home.join("asked")).unwrap().lines().count();
+        let saved = home.join(".claude/.credentials.json");
+        let before = asked();
+        std::fs::create_dir(home.join(".claude")).unwrap();
+        for (sign_in, checks) in [("first", 1), ("first", 1), ("another", 2), ("another", 2)] {
+            if std::fs::read_to_string(&saved).ok().as_deref() != Some(sign_in) {
+                std::fs::write(&saved, sign_in).unwrap();
+            }
+            subscription::ensure_login(Provider::ClaudePlan).await.unwrap();
+            assert_eq!(asked() - before, checks, "{sign_in}");
+        }
+        subscription::check_login(Provider::ClaudePlan).await.unwrap();
+        assert_eq!(asked() - before, 3);
+        std::fs::remove_file(&saved).unwrap();
+        subscription::ensure_login(Provider::ClaudePlan).await.unwrap();
+        subscription::ensure_login(Provider::ClaudePlan).await.unwrap();
+        assert_eq!(asked() - before, 5);
     }
 
     #[test]
@@ -350,7 +370,7 @@ mod old_program {
         let script = r#"#!/bin/sh
 case "$1" in
   --version) echo '2.1.247 (Claude Code)' ;;
-  auth) echo '{"authMethod":"claude.ai","loggedIn":true}' ;;
+  auth) echo asked >> "$HOME/asked"; echo '{"authMethod":"claude.ai","loggedIn":true}' ;;
   *) /bin/cat >/dev/null; echo '{"type":"result","subtype":"success","is_error":false,"result":"Only chatting."}' ;;
 esac
 "#;

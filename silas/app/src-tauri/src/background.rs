@@ -7,6 +7,9 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Manager, RunEvent, State, Window, WindowEvent, Wry};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
+use silas_core::paths::data_dir;
+
+use crate::local_settings::LocalSettings;
 use crate::routines::run::{notify, Note};
 use crate::state::{lock, text, Res, Shared};
 use crate::MAIN_WEBVIEW;
@@ -87,8 +90,9 @@ fn keeps_running(app: &AppHandle) -> bool {
 /// Adds the tray icon and shows the window, unless Silas started with the computer.
 pub fn setup(app: &AppHandle) {
     let hidden = starts_hidden(&std::env::args().collect::<Vec<_>>());
+    let keep_running = data_dir().is_ok_and(|dir| LocalSettings::load(&dir).keep_running);
     // On Linux libappindicator-sys 0.10 panics when the appindicator library is not installed.
-    match catch_unwind(AssertUnwindSafe(|| add_tray(app, hidden || keeps_running(app)))) {
+    match catch_unwind(AssertUnwindSafe(|| add_tray(app, hidden || keep_running))) {
         Ok(Ok(())) => {}
         Ok(Err(error)) => eprintln!("Could not add the tray icon: {error}"),
         Err(_) => eprintln!("Could not add the tray icon."),
@@ -96,6 +100,12 @@ pub fn setup(app: &AppHandle) {
     if !hidden || app.tray_by_id(TRAY).is_none() {
         show(app);
     }
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(error) = app.state::<Shared>().get() {
+            eprintln!("Could not open the workspace: {error}");
+        }
+    });
 }
 
 /// Hides the closed window instead of quitting. Without a tray icon there would be no way back,

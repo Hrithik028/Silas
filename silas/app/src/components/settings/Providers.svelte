@@ -111,7 +111,7 @@
 
   async function saveDefault() {
     try {
-      app.setWorkspace(await api.settingsUpdate({ openaiDefaultModel: defaultDraft.trim() }));
+      await app.saveSettings({ openaiDefaultModel: defaultDraft.trim() });
       feedback = { text: "Default model saved.", ok: true };
     } catch (error) {
       feedback = { text: errorText(error), ok: false };

@@ -875,7 +875,8 @@ mockIPC(
         if (s.saveTypedPasswords !== undefined) workspace.saveTypedPasswords = s.saveTypedPasswords;
         if (s.botFiles !== undefined) workspace.botFiles = s.botFiles;
         if (s.filesFolder !== undefined) workspace.filesFolder = s.filesFolder;
-        return workspace;
+        const { bots: _bots, chats: _chats, routines: _routines, migrations: _migrations, ...saved } = workspace;
+        return saved;
       }
       case "bot_create": {
         const b = bot(args.draft.name, args.draft.title, "ollama", "", { id: id("bot"), instructions: args.draft.instructions });

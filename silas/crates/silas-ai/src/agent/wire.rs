@@ -199,8 +199,13 @@ impl Conversation {
             }),
             Wire::Api(Protocol::Claude) => {
                 let mut body = json!({"model": self.model, "messages": self.messages, "max_tokens": MAX_OUTPUT_TOKENS});
+                // Anthropic only reuses the part of a prompt that a request marks.
+                let keep = json!({"type": "ephemeral"});
                 if !self.system.is_empty() {
-                    body["system"] = json!(self.system);
+                    body["system"] = json!([{"type": "text", "text": self.system, "cache_control": keep}]);
+                }
+                if !self.tools.is_empty() {
+                    body["cache_control"] = keep;
                 }
                 body
             }

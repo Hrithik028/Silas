@@ -241,9 +241,10 @@ fn conversation(message: &Message) -> bool {
 fn history(state: &AppState, chat_id: &str, routine: &Routine, events: &[Event]) -> Vec<Message> {
     let mut messages: Vec<Message> = {
         let ws = state.ws();
-        ws.chats.iter().find(|c| c.id == chat_id).map(|c| c.messages.iter().filter(|m| conversation(m)).cloned().collect()).unwrap_or_default()
+        let recent = ws.chats.iter().find(|c| c.id == chat_id).into_iter().flat_map(|c| c.messages.iter().rev());
+        recent.filter(|m| conversation(m)).take(HISTORY).cloned().collect()
     };
-    messages.drain(..messages.len().saturating_sub(HISTORY));
+    messages.reverse();
     let task = if events.is_empty() {
         format!(
             "[Routine “{}”, run on its schedule. Nobody is watching right now, so do the task and report the result; don't ask questions.]\n\n{}",

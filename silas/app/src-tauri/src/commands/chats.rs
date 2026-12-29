@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use silas_ai::provider::validate_base_url;
 use silas_core::model::{Autonomy, Bot, BotConnection, Chat, Provider, Shelf};
+use silas_core::Store;
 use tauri::State;
 
 use crate::dto::{chat_view, BotView, ChatView, ConnectionView};
@@ -167,14 +168,28 @@ pub async fn chat_create(shared: State<'_, Shared>, bot_id: Option<String>, grou
     Ok(view)
 }
 
+/// Stores a chat's changed title or members; its messages stay as they are.
+pub(crate) fn save_details(store: &Store, chat: &mut Chat, change: impl FnOnce(&mut Chat)) -> anyhow::Result<()> {
+    let mut next = Chat {
+        id: chat.id.clone(),
+        title: chat.title.clone(),
+        bot_id: chat.bot_id.clone(),
+        is_group: chat.is_group,
+        member_ids: chat.member_ids.clone(),
+        messages: Vec::new(),
+    };
+    change(&mut next);
+    store.update_chat_details(&next)?;
+    next.messages = std::mem::take(&mut chat.messages);
+    *chat = next;
+    Ok(())
+}
+
 fn update_chat(shared: &Shared, chat_id: &str, change: impl FnOnce(&mut Chat)) -> Res<ChatView> {
     let state = shared.get()?;
     let mut ws = state.ws();
     let chat = find_chat(&mut ws, chat_id).map_err(text)?;
-    let mut next = chat.clone();
-    change(&mut next);
-    state.store.upsert_chat(&next).map_err(text)?;
-    *chat = next;
+    save_details(&state.store, chat, change).map_err(text)?;
     let chat = ws.chats.iter().find(|c| c.id == chat_id).expect("chat was just updated");
     let mut view = chat_view(chat, &ws.bots);
     state.mark_waiting(&mut view);

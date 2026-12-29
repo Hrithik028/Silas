@@ -1,3 +1,19 @@
+<script lang="ts" module>
+  /** Pictures shown lately, the oldest first, so opening a chat again does not read them again. */
+  const pictures = new Map<string, Promise<string>>();
+  const KEPT_PICTURES = 24;
+
+  function picture(path: string): Promise<string> {
+    const read = pictures.get(path) ?? api.attachmentImage(path);
+    pictures.delete(path);
+    pictures.set(path, read);
+    read.catch(() => pictures.delete(path));
+    const [oldest] = pictures.keys();
+    if (pictures.size > KEPT_PICTURES && oldest) pictures.delete(oldest);
+    return read;
+  }
+</script>
+
 <script lang="ts">
   import { api, errorText } from "../lib/api";
   import { app } from "../lib/state.svelte";
@@ -14,8 +30,7 @@
   $effect(() => {
     if (!image) return;
     let live = true;
-    api
-      .attachmentImage(file.path)
+    picture(file.path)
       .then((url) => live && (preview = url))
       .catch(() => {});
     return () => {
@@ -44,7 +59,7 @@
 <span class="chip" class:image={image && preview}>
   <button class="open" onclick={open} title="Open {file.name}">
     {#if image && preview}
-      <img src={preview} alt={file.name} />
+      <img src={preview} alt={file.name} decoding="async" />
     {:else}
       <span class="icon"><Icon name={image ? "image" : "file"} size={16} /></span>
       <span class="label">

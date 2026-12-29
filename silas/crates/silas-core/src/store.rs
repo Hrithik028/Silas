@@ -191,11 +191,58 @@ impl Store {
         Ok(())
     }
 
+    /// Stores the workspace's own settings, leaving bots, chats and the rest alone.
+    pub fn save_settings(&self, workspace: &Workspace) -> Result<()> {
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction()?;
+        write_settings(&transaction, workspace)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
     /// Appends a message after the chat's existing messages. Fails if the chat is not stored.
     pub fn append_message(&self, chat_id: &str, message: &Message) -> Result<()> {
         let connection = self.lock()?;
         insert_message(&connection, chat_id, message)
             .with_context(|| format!("Append a message to chat {chat_id}"))
+    }
+
+    /// Stores a message above the chat's message with the id `next`.
+    pub fn insert_message_before(&self, chat_id: &str, message: &Message, next: &str) -> Result<()> {
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction()?;
+        let from: i64 = transaction
+            .query_row("SELECT seq FROM messages WHERE chat_id = ?1 AND id = ?2", [chat_id, next], |row| row.get(0))
+            .with_context(|| format!("Find message {next} in chat {chat_id}"))?;
+        insert_message(&transaction, chat_id, message)?;
+        let inserted = transaction.last_insert_rowid();
+        transaction.execute(
+            "INSERT INTO messages (chat_id, id, role, kind, text, at, attachments, reply_to)
+             SELECT chat_id, id, role, kind, text, at, attachments, reply_to FROM messages
+             WHERE chat_id = ?1 AND seq >= ?2 AND seq < ?3 ORDER BY seq",
+            params![chat_id, from, inserted],
+        )?;
+        transaction.execute(
+            "DELETE FROM messages WHERE chat_id = ?1 AND seq >= ?2 AND seq < ?3",
+            params![chat_id, from, inserted],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Replaces a stored chat's title, bot and members, and leaves its messages alone.
+    pub fn update_chat_details(&self, chat: &Chat) -> Result<()> {
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction()?;
+        let updated = transaction.execute(
+            "UPDATE chats SET title = ?2, bot_id = ?3, is_group = ?4 WHERE id = ?1",
+            params![chat.id, chat.title, chat.bot_id, chat.is_group],
+        )?;
+        ensure!(updated > 0, "Chat {} is not stored", chat.id);
+        transaction.execute("DELETE FROM chat_members WHERE chat_id = ?1", [&chat.id])?;
+        insert_members(&transaction, chat)?;
+        transaction.commit()?;
+        Ok(())
     }
 
     /// Inserts the chat at the end, or replaces an existing chat's fields, members and
@@ -408,11 +455,7 @@ fn set_setting(connection: &Connection, key: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-fn write_workspace(transaction: &Transaction<'_>, workspace: &Workspace) -> Result<()> {
-    transaction.execute_batch(
-        "DELETE FROM messages; DELETE FROM chat_members; DELETE FROM chats; DELETE FROM bots;
-         DELETE FROM migrations;",
-    )?;
+fn write_settings(transaction: &Transaction<'_>, workspace: &Workspace) -> Result<()> {
     set_setting(
         transaction,
         KEY_OPENAI_DEFAULT_MODEL,
@@ -433,6 +476,15 @@ fn write_workspace(transaction: &Transaction<'_>, workspace: &Workspace) -> Resu
         KEY_SEEN_HINTS,
         &to_json(&workspace.seen_hints)?,
     )?;
+    Ok(())
+}
+
+fn write_workspace(transaction: &Transaction<'_>, workspace: &Workspace) -> Result<()> {
+    transaction.execute_batch(
+        "DELETE FROM messages; DELETE FROM chat_members; DELETE FROM chats; DELETE FROM bots;
+         DELETE FROM migrations;",
+    )?;
+    write_settings(transaction, workspace)?;
     for (position, bot) in workspace.bots.iter().enumerate() {
         insert_bot(transaction, position as i64, bot)?;
     }
@@ -511,13 +563,18 @@ fn autonomy_from_text(text: String) -> Result<Autonomy> {
     serde_json::from_value(serde_json::Value::String(text)).context("Read stored bot autonomy")
 }
 
-fn insert_chat_children(connection: &Connection, chat: &Chat) -> Result<()> {
+fn insert_members(connection: &Connection, chat: &Chat) -> Result<()> {
     let mut member = connection.prepare_cached(
         "INSERT INTO chat_members (chat_id, position, bot_id) VALUES (?1, ?2, ?3)",
     )?;
     for (position, bot_id) in chat.member_ids.iter().enumerate() {
         member.execute(params![chat.id, position as i64, bot_id])?;
     }
+    Ok(())
+}
+
+fn insert_chat_children(connection: &Connection, chat: &Chat) -> Result<()> {
+    insert_members(connection, chat)?;
     for message in &chat.messages {
         insert_message(connection, &chat.id, message)?;
     }
@@ -845,6 +902,47 @@ mod tests {
             |row| row.get(0),
         )?;
         assert_eq!(count, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn small_changes_leave_the_messages_alone() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(&dir.path().join(DB_FILE))?;
+        let mut workspace = full_workspace();
+        store.save(&workspace)?;
+        let rows = || -> Result<Vec<(i64, String)>> {
+            let connection = store.lock()?;
+            let mut statement = connection.prepare("SELECT seq, id FROM messages ORDER BY seq")?;
+            let found = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+            Ok(found)
+        };
+        let before = rows()?;
+
+        workspace.reduced_motion = false;
+        workspace.seen_hints.push("find".into());
+        store.save_settings(&workspace)?;
+        workspace.chats[1].title = "Renamed".into();
+        workspace.chats[1].member_ids = vec!["b1".into()];
+        store.update_chat_details(&workspace.chats[1])?;
+        assert_eq!(rows()?, before);
+        assert_eq!(store.load()?, workspace);
+
+        assert!(store.update_chat_details(&Chat { id: "missing".into(), ..Chat::default() }).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_message_goes_above_another_with_everything_after_it_in_order() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(&dir.path().join(DB_FILE))?;
+        let mut workspace = full_workspace();
+        store.save(&workspace)?;
+        store.insert_message_before("c1", &message("early", "assistant", 7), "m2")?;
+        workspace.chats[0].messages.insert(1, message("early", "assistant", 7));
+        assert_eq!(store.load()?, workspace);
+        assert!(store.insert_message_before("c1", &message("lost", "assistant", 7), "missing").is_err());
+        assert_eq!(store.load()?, workspace);
         Ok(())
     }
 

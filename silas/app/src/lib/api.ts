@@ -11,6 +11,7 @@ import type {
   ApprovalRequest,
   AttachmentView,
   AppSettings,
+  SavedSettings,
   Bot,
   BotDraft,
   BotPatch,
@@ -85,7 +86,7 @@ export const api = {
   workspaceLoad: () => invoke<Workspace>("workspace_load"),
   profileGet: () => invoke<Profile | null>("profile_get"),
   profileCreate: (name: string) => invoke<Profile>("profile_create", { name }),
-  settingsUpdate: (settings: AppSettings) => invoke<Workspace>("settings_update", { settings }),
+  settingsUpdate: (settings: AppSettings) => invoke<SavedSettings>("settings_update", { settings }),
 
   botCreate: (draft: BotDraft) => invoke<CreatedBot>("bot_create", { draft }),
   botUpdate: (patch: BotPatch) => invoke<Bot>("bot_update", { patch }),

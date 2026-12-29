@@ -66,6 +66,10 @@
     animation: glance 8s var(--ease) infinite;
   }
 
+  :global(.away) .live .eyes {
+    animation-play-state: paused;
+  }
+
   @keyframes glance {
     0%,
     28%,

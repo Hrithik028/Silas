@@ -19,6 +19,7 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::approval::AppApprover;
 use crate::attachments;
+use crate::commands::chats::save_details;
 use crate::dto::{message_view, AttachmentView, MessageView, ProposedAction, ReplyDelta, ReplyDone, ReplyError, ReplyPickedUp, ToolEvent, WorkspaceView};
 use crate::host::{AppToolHost, ApplicationBrowser};
 use crate::routines::Proposal;
@@ -40,8 +41,10 @@ fn conversation(message: &Message) -> bool {
 
 /// The recent conversation without the messages still waiting to be read.
 fn history(chat: &Chat, waiting: &[String]) -> Vec<Message> {
-    let messages: Vec<Message> = chat.messages.iter().filter(|m| conversation(m) && !waiting.contains(&m.id)).cloned().collect();
-    messages[messages.len().saturating_sub(HISTORY)..].to_vec()
+    let mut recent: Vec<Message> =
+        chat.messages.iter().rev().filter(|m| conversation(m) && !waiting.contains(&m.id)).take(HISTORY).cloned().collect();
+    recent.reverse();
+    recent
 }
 
 fn title_from(text: &str) -> String {
@@ -95,15 +98,10 @@ pub(crate) fn save_or_resend(state: &AppState, chat_id: &str, body: &str, attach
     let chat = find_chat(&mut ws, chat_id)?;
     let fresh = !chat.messages.iter().any(conversation);
     if fresh && !chat.is_group && matches!(chat.title.trim(), "" | "New chat") {
-        let mut next = chat.clone();
-        next.title = title_from(&title);
-        next.messages.push(message.clone());
-        state.store.upsert_chat(&next)?;
-        *chat = next;
-    } else {
-        state.store.append_message(chat_id, &message)?;
-        chat.messages.push(message.clone());
+        save_details(&state.store, chat, |next| next.title = title_from(&title))?;
     }
+    state.store.append_message(chat_id, &message)?;
+    chat.messages.push(message.clone());
     let waiting = queue && state.replies.queue(chat_id, &message);
     Ok((message, waiting))
 }
@@ -626,22 +624,15 @@ pub fn apply_action(state: &AppState, chat_id: &str, bot_id: &str, action: Actio
         }
         Action::RenameChat { title } => {
             let target = find_chat(&mut ws, chat_id)?;
-            let mut next = target.clone();
-            next.title = title.clone();
-            state.store.upsert_chat(&next)?;
-            *target = next;
+            save_details(&state.store, target, |next| next.title = title.clone())?;
             format!("Renamed this chat to “{title}”.")
         }
         Action::SaveRoutine { name, prompt, schedule } => {
-            let before = ws.routines.clone();
-            ws.routines.push(Routine {
+            let saved = state.store.routine_upsert(&Routine {
                 id: new_id(),
                 ..crate::routines::from_tool(bot_id, Proposal { name: name.clone(), prompt, words: schedule, ..Proposal::default() }, false, crate::state::now_ms())
-            });
-            if let Err(error) = state.store.save(&ws) {
-                ws.routines = before;
-                return Err(error);
-            }
+            })?;
+            ws.routines.push(saved);
             format!("Saved the paused routine “{name}”.")
         }
     };

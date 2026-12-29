@@ -44,7 +44,7 @@
 
   async function setFiles(settings: AppSettings) {
     try {
-      app.setWorkspace(await api.settingsUpdate(settings));
+      await app.saveSettings(settings);
     } catch (error) {
       app.toast(errorText(error), "warn");
     }

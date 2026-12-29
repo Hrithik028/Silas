@@ -529,6 +529,9 @@ export interface GmailConnect {
   clientFile?: string;
 }
 
+/** What changing a setting returns: every setting as it is now saved. */
+export type SavedSettings = Omit<Workspace, "bots" | "chats" | "routines" | "migrations">;
+
 export interface AppSettings {
   reducedMotion?: boolean;
   jobFolder?: string;

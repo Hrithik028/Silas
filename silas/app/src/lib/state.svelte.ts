@@ -8,6 +8,7 @@ import { pages } from "./pages.svelte";
 import { remote } from "./remote";
 import { voice } from "./voice.svelte";
 import type {
+  AppSettings,
   ApprovalRequest,
   AttachmentView,
   Bot,
@@ -37,6 +38,8 @@ export type SettingsTab = "providers" | "bots" | "vault" | "connectors" | "sandb
 export interface ReplyState {
   botId: string | null;
   partial: string;
+  /** The first words arrived. */
+  talking?: boolean;
   startedAt: number;
 }
 
@@ -57,6 +60,9 @@ export interface Toast {
   text: string;
   tone: "ok" | "warn";
 }
+
+/** Pieces of a reply arrive faster than anyone reads, and each one shown renders the reply again. */
+const SHOW_REPLY_MS = 50;
 
 const WORKSPACE_TOOLS = new Set(["create_chat", "rename_chat", "save_routine"]);
 
@@ -141,6 +147,14 @@ class AppStore {
   avatars = $derived(assignAvatars(this.workspace.bots));
   reducedMotion = $derived(this.workspace.reducedMotion || this.systemReducedMotion);
 
+  /** Every chat, the one used last first. */
+  private sortedChats = $derived.by(() =>
+    this.workspace.chats
+      .map((chat) => ({ chat, at: chatActivity(chat) }))
+      .sort((a, b) => b.at - a.at)
+      .map(({ chat }) => chat),
+  );
+
   selectedBot = $derived(this.workspace.bots.find((b) => b.id === this.selectedBotId) ?? null);
 
   activeChat = $derived.by((): Chat | null => {
@@ -171,6 +185,20 @@ class AppStore {
   private readEarly = new Map<string, { chatId: string; under: string | null }>();
   private sending = new Map<string, number>();
   private stops = new Map<string, number>();
+
+  private arriving = new Map<string, string>();
+  private showTimer: ReturnType<typeof setTimeout> | undefined;
+
+  private ownChats = $derived.by(() => {
+    const byBot = new Map<string, Chat[]>();
+    for (const chat of this.sortedChats) {
+      if (!chat.botId || chat.isGroup) continue;
+      const own = byBot.get(chat.botId);
+      if (own) own.push(chat);
+      else byBot.set(chat.botId, [chat]);
+    }
+    return byBot;
+  });
 
   slot(): string {
     return this.scope === "bots" ? `bot:${this.selectedBotId ?? ""}` : this.scope;
@@ -210,12 +238,14 @@ class AppStore {
   private listen() {
     events.onReplyDelta(({ chatId, botId, text }) => {
       const current = this.replies[chatId];
-      if (!current) {
-        this.replies[chatId] = { botId, partial: text, startedAt: Date.now() };
-      } else {
-        current.botId = botId;
-        current.partial += text;
+      if (!current?.talking) {
+        this.arriving.delete(chatId);
+        this.replies[chatId] = { botId, partial: text, talking: true, startedAt: current?.startedAt ?? Date.now() };
+        return;
       }
+      current.botId = botId;
+      this.arriving.set(chatId, (this.arriving.get(chatId) ?? "") + text);
+      this.showTimer ??= setTimeout(() => this.showArrived(), SHOW_REPLY_MS);
     });
     events.onReplyDone(({ chatId, botId, message, actions, more }) => {
       if (message) this.appendMessage(chatId, message);
@@ -250,6 +280,15 @@ class AppStore {
     });
   }
 
+  private showArrived() {
+    this.showTimer = undefined;
+    for (const [chatId, text] of this.arriving) {
+      const reply = this.replies[chatId];
+      if (reply?.talking) reply.partial += text;
+    }
+    this.arriving.clear();
+  }
+
   /** What the bot replying in a chat is doing, for its avatar. */
   chatMotion(chatId: string, botId?: string | null): BotMotion {
     const mine = (row: { botId: string }) => !botId || row.botId === botId;
@@ -257,7 +296,7 @@ class AppStore {
     const reply = this.replies[chatId];
     if (!reply || (botId && reply.botId && reply.botId !== botId)) return "idle";
     if (this.tools[chatId]?.some((row) => row.phase === "started" && mine(row))) return "working";
-    return reply.partial ? "talking" : "thinking";
+    return reply.talking ? "talking" : "thinking";
   }
 
   botMotion(botId: string): BotMotion {
@@ -429,6 +468,11 @@ class AppStore {
     this.workspace = workspace;
   }
 
+  /** Saves settings and shows them as saved. */
+  async saveSettings(settings: AppSettings) {
+    Object.assign(this.workspace, await api.settingsUpdate(settings));
+  }
+
   bot(id: string | null | undefined): Bot | null {
     if (!id) return null;
     return this.workspace.bots.find((b) => b.id === id) ?? null;
@@ -440,17 +484,15 @@ class AppStore {
   }
 
   botChats(botId: string): Chat[] {
-    return this.workspace.chats
-      .filter((c) => c.botId === botId && !c.isGroup)
-      .sort((a, b) => chatActivity(b) - chatActivity(a));
+    return this.ownChats.get(botId) ?? [];
   }
 
   groupChats(): Chat[] {
-    return this.workspace.chats.filter((c) => c.isGroup).sort((a, b) => chatActivity(b) - chatActivity(a));
+    return this.sortedChats.filter((c) => c.isGroup);
   }
 
   allChats(): Chat[] {
-    return [...this.workspace.chats].sort((a, b) => chatActivity(b) - chatActivity(a));
+    return this.sortedChats;
   }
 
   upsertChat(chat: Chat) {
@@ -642,7 +684,7 @@ class AppStore {
 
   async setVaultSettings(settings: { signUpEmail?: string; saveTypedPasswords?: boolean }) {
     try {
-      this.setWorkspace(await api.settingsUpdate(settings));
+      await this.saveSettings(settings);
       return true;
     } catch (error) {
       this.toast(errorText(error), "warn");
@@ -652,7 +694,7 @@ class AppStore {
 
   async setExternalBrowser(value: boolean) {
     try {
-      this.setWorkspace(await api.settingsUpdate({ externalBrowser: value }));
+      await this.saveSettings({ externalBrowser: value });
     } catch (error) {
       this.toast(errorText(error), "warn");
     }
@@ -740,7 +782,7 @@ class AppStore {
 
   async setReducedMotion(value: boolean) {
     try {
-      this.setWorkspace(await api.settingsUpdate({ reducedMotion: value }));
+      await this.saveSettings({ reducedMotion: value });
     } catch (error) {
       this.toast(errorText(error), "warn");
     }

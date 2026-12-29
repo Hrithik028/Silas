@@ -11,7 +11,7 @@
     const folder = await pickFolder("Job tracker folder");
     if (!folder) return;
     try {
-      app.setWorkspace(await api.settingsUpdate({ jobFolder: folder }));
+      await app.saveSettings({ jobFolder: folder });
     } catch (error) {
       jobs = { text: errorText(error), ok: false };
     }

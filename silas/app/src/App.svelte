@@ -2,18 +2,20 @@
   import { onMount } from "svelte";
   import { app } from "./lib/state.svelte";
   import { loadProgress } from "./lib/onboarding";
+  import { screens } from "./lib/screens";
   import { phone } from "./lib/phone.svelte";
   import { remote, unpair } from "./lib/remote";
   import { updates } from "./lib/updates.svelte";
   import Brand from "./components/Brand.svelte";
   import Loading from "./components/Loading.svelte";
-  import Onboarding from "./components/Onboarding.svelte";
+  import Lazy from "./components/Lazy.svelte";
   import Shell from "./components/Shell.svelte";
 
   /** Long enough to read as a screen rather than a flash when the workspace opens instantly. */
-  const LOADING_MS = 1400;
+  const LOADING_MS = 600;
 
   let onboarding = $state<boolean | null>(null);
+  let away = $state(!document.hasFocus());
 
   $effect(() => {
     void app.activeChat?.id;
@@ -29,8 +31,12 @@
   });
 
   onMount(async () => {
-    const seen = () => app.markSeen();
+    const seen = () => {
+      away = !document.hasFocus();
+      app.markSeen();
+    };
     window.addEventListener("focus", seen);
+    window.addEventListener("blur", () => (away = true));
     document.addEventListener("visibilitychange", seen);
     await open();
   });
@@ -49,7 +55,7 @@
   }
 </script>
 
-<div class="root" class:reduced={app.reducedMotion}>
+<div class="root" class:away class:reduced={app.reducedMotion}>
   {#if app.bootError}
     <div class="splash">
       <Brand size={56} />
@@ -67,7 +73,7 @@
   {:else if !app.booted || onboarding === null}
     <Loading note={remote.active ? "Connecting to your computer" : "Opening your workspace"} />
   {:else if onboarding}
-    <Onboarding onDone={() => (onboarding = false)} />
+    <Lazy load={screens.onboarding} props={{ onDone: () => (onboarding = false) }} />
   {:else}
     <Shell />
   {/if}

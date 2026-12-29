@@ -81,7 +81,7 @@ pub(super) async fn run<F: FnMut(AgentEvent) + Send>(
     on_event: &mut F,
 ) -> Result<AgentOutcome> {
     let prompt = prompt(instructions, history, &policy)?;
-    subscription::check_login(provider).await?;
+    subscription::ensure_login(provider).await?;
     let command = subscription::client(provider)?;
     let server = ToolServer::start(&policy.specs).await?;
     let start = Start { command, model: model.trim(), prompt, images: images::latest(history), server: &server };

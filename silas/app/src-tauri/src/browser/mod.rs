@@ -362,10 +362,16 @@ impl EmbeddedDriver {
     fn watch_typing(&self) {
         let weak = self.me.clone();
         tauri::async_runtime::spawn(async move {
+            let mut was_shown = true;
             loop {
                 sleep(TYPED_POLL).await;
                 let Some(driver) = weak.upgrade() else { break };
-                driver.read_typed().await;
+                // Only the person types here, so a hidden page changes nothing after one last look.
+                let shown = *lock(&driver.placement) != Placement::Hidden;
+                if shown || was_shown {
+                    driver.read_typed().await;
+                }
+                was_shown = shown;
             }
         });
     }
