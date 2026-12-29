@@ -103,18 +103,20 @@ need it. A phone or tablet becomes a screen for it.
 
 1. On the computer, open **Settings > Phones** and turn it on. Silas starts a small server on your
    local network (port 8740) and shows a QR code and a 6-digit code.
-2. On the phone, on the same Wi-Fi, scan the QR code or open the address shown and enter the code.
+2. On an Android phone on the same Wi-Fi, scan the QR code with the Silas app. In a browser, turn on
+   **Allow phone browsers** first, then open the address shown and enter the code.
    A code works once, for 10 minutes, and stops after 5 wrong tries.
-3. Use Add to Home Screen to open Silas like an app.
+3. In a browser, use Add to Home Screen to open Silas like an app.
 
 Paired devices are listed on the Phones tab, where you can remove them. Some things stay on the
 computer and the phone says "Open Silas on your computer to do this": revealing or saving
 passwords and one-time codes, API keys and sign-ins, connector settings, files by path, the bot
 browser pane, and installing updates.
 
-Traffic inside your Wi-Fi is plain HTTP, so use it on your own network. Away from home, put the
-computer and phone on a private network such as Tailscale and open the same port at the
-computer's address there.
+The Silas app for Android encrypts its connection and accepts only your computer's own certificate, which
+it learns from the QR code. A phone browser can't check that certificate, so browsers connect
+unencrypted, and only while **Allow phone browsers** is on. Away from home, put the computer and phone
+on a private network such as Tailscale and open the same port at the computer's address there.
 
 ## Connection status
 
@@ -159,7 +161,8 @@ is there.
 In that folder:
 
 - `silas.db`: the SQLite database with bots, chats, memory notes, routines and their runs,
-  connector settings, vault access grants and the vault usage log
+  connector settings, vault access grants and the vault usage log. It is encrypted.
+- `attachments/`: files sent in chats, encrypted
 - `bots/<bot id>/skills/*.md`: each bot's skills as Markdown files
 - `browser/shared/`: the browser profile every bot's pane shares, so a site signed in once stays signed in for all bots
 - `app-settings.json`: this device's settings: using external Chrome for applications, the
@@ -170,7 +173,8 @@ In that folder:
 
 Secrets never go in that folder. API keys, vault passwords, one-time-code secrets and MCP server
 keys are kept in the system keychain (Windows Credential Manager, macOS Keychain, or the Secret
-Service on Linux).
+Service on Linux), and so is the key that encrypts your chats. Save the recovery key from
+**Settings > Vault**: it is the only way to open them if the keychain loses that key.
 
 Silas imports your data from Dusk Bot (`~/.duskbot`) and from the earlier Silas app
 (`%LOCALAPPDATA%\PersonalBot\workspace.json`), and can migrate ChatGPT and Claude exports.
