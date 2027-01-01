@@ -91,6 +91,15 @@ export function toolCopy(name: string, args: Args): ToolCopy {
     }
     case "report_check":
       return { icon: "check", ask: "Check its work", running: "Checking its work", done: "Checked its work" };
+    case "chat_search": {
+      const query = str(args, "query");
+      return {
+        icon: "search",
+        ask: query ? `Search your chats for ${quoted(query)}` : "Search your chats",
+        running: "Searching your chats",
+        done: query ? `Searched your chats for ${quoted(query)}` : "Searched your chats",
+      };
+    }
     case "list_chats":
       return { icon: "chat", ask: "Look at the list of your chats", running: "Listing your chats", done: "Listed your chats" };
     case "read_library_file": {

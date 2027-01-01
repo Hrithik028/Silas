@@ -43,6 +43,33 @@ const ROLES = ['button', 'link', 'checkbox', 'radio', 'tab', 'menuitem', 'menuit
 const INTERACTIVE = 'a[href],button,input,select,textarea,summary,[contenteditable=""],[contenteditable=true],' +
     ROLES.map(role => '[role=' + role + ']').join(',');
 
+// Every element that matches, also inside open shadow roots.
+function everywhere(selector, root = document) {
+    const found = [];
+    for (const el of root.querySelectorAll('*')) {
+        if (el.matches(selector)) found.push(el);
+        if (el.shadowRoot) found.push(...everywhere(selector, el.shadowRoot));
+    }
+    return found;
+}
+
+function holds(outer, inner) {
+    for (let node = inner; node; node = node.parentNode || node.host) if (node === outer) return true;
+    return false;
+}
+
+function focusedElement() {
+    let el = document.activeElement;
+    while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+    return el;
+}
+
+// A checkbox, radio or file field that the page hides and shows only as its label.
+function hiddenControl(el) {
+    const control = el instanceof HTMLLabelElement ? el.control : null;
+    return control instanceof HTMLInputElement && ['checkbox', 'radio', 'file'].includes(control.type) && !shown(control) ? control : null;
+}
+
 function isPassword(el) {
     return el instanceof HTMLInputElement && (el.type === 'password' || /password/i.test(el.autocomplete || ''));
 }
@@ -53,6 +80,7 @@ function isField(el) {
 
 function kindOf(el) {
     const tag = el.tagName.toLowerCase();
+    if (tag === 'label') return hiddenControl(el)?.type ?? null;
     if (tag === 'a' && el.hasAttribute('href')) return 'link';
     if (tag === 'button' || tag === 'summary') return 'button';
     if (tag === 'select') return 'select';
@@ -119,6 +147,7 @@ function shortHref(el) {
 
 function describe(el, kind = kindOf(el) || 'element') {
     let line = '[' + refOf(el) + '] ' + kind;
+    const box = hiddenControl(el) || el;
     const name = clip(nameOf(el), 80);
     if (name) line += ' "' + name + '"';
     if (kind === 'link') {
@@ -130,8 +159,8 @@ function describe(el, kind = kindOf(el) || 'element') {
     if (placeholder && placeholder !== name) line += ' placeholder "' + clip(placeholder, 60) + '"';
     if (kind === 'password') {
         line += el.value ? ' (filled)' : ' (empty)';
-    } else if (el instanceof HTMLInputElement && ['checkbox', 'radio'].includes(el.type)) {
-        line += el.checked ? ' checked' : ' unchecked';
+    } else if (box instanceof HTMLInputElement && ['checkbox', 'radio'].includes(box.type)) {
+        line += box.checked ? ' checked' : ' unchecked';
     } else if (el instanceof HTMLSelectElement) {
         const chosen = [...el.selectedOptions].map(o => clean(o.text)).join(', ');
         if (chosen) line += ' = "' + clip(chosen, 60) + '"';
@@ -146,7 +175,7 @@ function describe(el, kind = kindOf(el) || 'element') {
         const value = el.getAttribute('aria-' + state);
         if (value === 'true' || value === 'false') line += ' ' + state + '=' + value;
     }
-    if (el.disabled || el.getAttribute('aria-disabled') === 'true') line += ' disabled';
+    if (box.disabled || el.getAttribute('aria-disabled') === 'true') line += ' disabled';
     if (el.required) line += ' required';
     return line;
 }

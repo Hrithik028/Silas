@@ -30,6 +30,8 @@ pub const USER_HAS_CONTROL: &str = "The user is using the browser. Wait for them
 const SNAPSHOT_LIMIT: usize = 12 * 1024;
 const READ_LIMIT: usize = 12 * 1024;
 const OUTPUT_LIMIT: usize = 16 * 1024;
+/// Longer than a page may count as still filling in, in `stillFilling` of tools.js.
+const FILL_TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_WAIT_MS: u64 = 10_000;
 const SETTLE_DELAY: Duration = Duration::from_millis(300);
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -102,16 +104,20 @@ fn reference() -> Value {
     json!({"type": "string", "description": "An element ref from browser_snapshot or browser_find, such as e12."})
 }
 
+fn part() -> Value {
+    json!({"type": "integer", "minimum": 1, "description": "Which part of a long page, 1 when left out."})
+}
+
 /// The tool specs, in the order they are offered to the model.
 pub fn specs() -> Vec<ToolSpec> {
     use Risk::{Risky, Safe};
     vec![
         spec("browser_open", "Open a web page (http or https) in your browser and return its snapshot.",
             object(json!({"url": {"type": "string"}}), &["url"]), Safe),
-        spec("browser_snapshot", "The title, URL and a compact outline of the current page. Interactive elements are numbered like [e12]; pass those refs to the other browser tools.",
-            object(json!({}), &[]), Safe),
-        spec("browser_read", "The readable text of the page, or of one element.",
-            object(json!({"ref": reference()}), &[]), Safe),
+        spec("browser_snapshot", "The title, URL and a compact outline of the current page. Interactive elements are numbered like [e12]; pass those refs to the other browser tools. A long page comes in parts.",
+            object(json!({"part": part()}), &[]), Safe),
+        spec("browser_read", "The readable text of the page, or of one element. A long text comes in parts.",
+            object(json!({"ref": reference(), "part": part()}), &[]), Safe),
         spec("browser_list_jobs", "The job cards on the current page, such as a SEEK or LinkedIn search results page: title, details and link of up to 25 jobs. Scroll or go to the next results page for more.",
             object(json!({}), &[]), Safe),
         spec("browser_find", "Find elements and text on the page that contain some text.",
@@ -183,6 +189,33 @@ fn bounded(text: &str, limit: usize, more: &str) -> String {
     }
     let end = text[..end].rfind('\n').filter(|&at| at > budget / 2).unwrap_or(end);
     format!("{}\n{more}", &text[..end])
+}
+
+/// One of the parts of at most `limit` bytes that `text` is read in, cut at line ends where there are any.
+fn part_of(text: &str, limit: usize, wanted: usize) -> String {
+    let mut parts = Vec::new();
+    let mut rest = text;
+    while rest.len() > limit {
+        let mut end = limit;
+        while !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        let end = rest[..end].rfind('\n').filter(|&at| at > limit / 2).map_or(end, |at| at + 1);
+        parts.push(&rest[..end]);
+        rest = &rest[end..];
+    }
+    parts.push(rest);
+    let total = parts.len();
+    match parts.get(wanted - 1) {
+        Some(part) if total == 1 => (*part).to_owned(),
+        Some(part) if wanted < total => format!("{}\n[Part {wanted} of {total}. Call this again with part {} for more.]", part.trim_end(), wanted + 1),
+        Some(part) => format!("{part}\n[Part {wanted} of {total}, the last.]"),
+        None => format!("There is no part {wanted}; the page has {total}."),
+    }
+}
+
+fn wanted_part(args: &Value) -> usize {
+    args.get("part").and_then(Value::as_u64).unwrap_or(1).max(1) as usize
 }
 
 fn header(page: &Value) -> String {
@@ -325,7 +358,7 @@ impl BrowserTools {
         Ok(match self.wait_for_approval().await {
             Approval::Given => {
                 self.settle().await;
-                let page = self.snapshot().await?;
+                let page = self.snapshot(1).await?;
                 format!("{host} asked the user to approve the sign-in outside the browser, and the page has moved on. Go on from here.\n\n{page}")
             }
             Approval::UserTookOver => USER_HAS_CONTROL.to_owned(),
@@ -387,14 +420,22 @@ impl BrowserTools {
         Ok(with_note(text, &state))
     }
 
-    async fn snapshot(&self) -> Result<String> {
+    /// Waits while a page that has just opened still loads what it shows.
+    async fn filled(&self) -> Result<()> {
+        let started = tokio::time::Instant::now();
+        while started.elapsed() < FILL_TIMEOUT && self.run("filling", json!({})).await?["filling"] == true {
+            tokio::time::sleep(SETTLE_DELAY).await;
+        }
+        Ok(())
+    }
+
+    async fn snapshot(&self, part: usize) -> Result<String> {
+        self.filled().await?;
         let reply = self.run("snapshot", json!({})).await?;
         let lines: Vec<&str> = reply["lines"].as_array().map(|l| l.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
         let body = if lines.is_empty() { "(The page shows no text.)".to_owned() } else { lines.join("\n") };
         let note = note(&reply).map(|n| format!("\n\n{n}")).unwrap_or_default();
-        let text = format!("{}\n\n{body}", header(&reply["page"]));
-        let limit = SNAPSHOT_LIMIT - note.len();
-        Ok(bounded(&text, limit, "[More of the page is not shown. Use browser_find or browser_scroll and browser_read.]") + &note)
+        Ok(format!("{}\n\n{}{note}", header(&reply["page"]), part_of(&body, SNAPSHOT_LIMIT, part)))
     }
 
     async fn dispatch(&self, name: &str, args: &Value) -> Result<String> {
@@ -402,20 +443,22 @@ impl BrowserTools {
             "browser_open" => {
                 let url = web_url(text_arg(args, "url")?)?;
                 self.driver.navigate(url.as_str()).await?;
-                self.snapshot().await
+                self.snapshot(1).await
             }
-            "browser_snapshot" => self.snapshot().await,
+            "browser_snapshot" => self.snapshot(wanted_part(args)).await,
             "browser_read" => {
+                self.filled().await?;
                 let reply = match args.get("ref").filter(|r| !r.is_null()) {
                     Some(_) => self.run("read", json!({"ref": ref_arg(args)?})).await?,
                     None => self.run("read", json!({})).await?,
                 };
                 let body = reply["text"].as_str().unwrap_or("");
                 let body = if body.is_empty() { "(No text.)" } else { body };
-                let text = bounded(&format!("{}\n\n{body}", header(&reply["page"])), READ_LIMIT, "[The rest of the text is not shown.]");
+                let text = format!("{}\n\n{}", header(&reply["page"]), part_of(body, READ_LIMIT, wanted_part(args)));
                 Ok(with_note(text, &reply))
             }
             "browser_list_jobs" => {
+                self.filled().await?;
                 let reply = self.run("list_jobs", json!({})).await?;
                 let jobs: Vec<PageJob> = serde_json::from_value(reply["jobs"].clone()).unwrap_or_default();
                 let body = if jobs.is_empty() {
@@ -426,6 +469,7 @@ impl BrowserTools {
                 Ok(with_note(format!("{}\n\n{body}", header(&reply["page"])), &reply))
             }
             "browser_find" => {
+                self.filled().await?;
                 let reply = self.run("find", json!({"text": text_arg(args, "text")?})).await?;
                 let matches: Vec<&str> = reply["matches"].as_array().map(|m| m.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
                 let total = reply["total"].as_u64().unwrap_or(0);
@@ -485,7 +529,7 @@ impl BrowserTools {
             }
             "browser_back" => {
                 self.driver.go_back().await?;
-                self.snapshot().await
+                self.snapshot(1).await
             }
             "browser_wait" => {
                 let ms = args.get("ms").and_then(Value::as_u64).unwrap_or(1000).min(MAX_WAIT_MS);

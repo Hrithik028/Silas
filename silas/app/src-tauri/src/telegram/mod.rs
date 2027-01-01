@@ -19,7 +19,7 @@ use tokio::sync::Notify;
 
 use crate::attachments;
 use crate::commands::{replies, rooms};
-use crate::dto::chat_view;
+use crate::commands::replies::{show_chat, stop_reply};
 use crate::state::{lock, new_id, now_ms, text, AppState, Res, Shared};
 use client::{Button, Client, Incoming, Press, Refusal, Update, User};
 
@@ -525,13 +525,12 @@ async fn grant(app: &AppHandle, state: &Arc<AppState>, client: &Client, person: 
             let active = target(state, None)?.0;
             let bot = state.ws().chats.iter().find(|c| c.id == active).and_then(|c| c.bot_id.clone()).context("Choose a bot with /bots first.")?;
             let chat_id = make_chat(state, &bot, "New chat")?;
-            tell_window(app, state, &chat_id);
+            show_chat(app, state, &chat_id);
             client.say(person, "Started a new chat. What should we do?", &[]).await?;
         }
         Wish::Stop => {
             let active = target(state, None)?.0;
-            let stopped = state.replies.stop(&active);
-            state.approvals.cancel_chat(&active);
+            let stopped = stop_reply(app, state, &active);
             if stopped {
                 let _ = app.emit("reply:error", crate::dto::ReplyError { chat_id: active.clone(), error: "Reply stopped.".into() });
             }
@@ -605,18 +604,6 @@ fn make_chat(state: &AppState, bot_id: &str, title: &str) -> Result<String> {
     Ok(id)
 }
 
-/// Shows the Silas window what changed in a chat from outside it.
-fn tell_window(app: &AppHandle, state: &AppState, chat_id: &str) {
-    let view = {
-        let ws = state.ws();
-        ws.chats.iter().find(|c| c.id == chat_id).map(|chat| chat_view(chat, &ws.bots))
-    };
-    if let Some(mut view) = view {
-        state.mark_waiting(&mut view);
-        let _ = app.emit("chat:changed", view);
-    }
-}
-
 /// Sends the person's message to the bot, as if they had written it in Silas.
 async fn hear(app: &AppHandle, state: &Arc<AppState>, client: &Client, person: i64, message: &Incoming) -> Result<()> {
     let answered = message.reply_to_message.as_ref().and_then(|m| lock(&state.telegram.inner).saved.chat_of(m.message_id).map(str::to_owned));
@@ -646,7 +633,7 @@ async fn hear(app: &AppHandle, state: &Arc<AppState>, client: &Client, person: i
         replies::send(app, state, chat_id.clone(), body, files, None).await
     };
     sent.map_err(anyhow::Error::msg)?;
-    tell_window(app, state, &chat_id);
+    show_chat(app, state, &chat_id);
     let (state, client) = (state.clone(), client.clone());
     tauri::async_runtime::spawn(async move {
         while state.replies.is_running(&chat_id) {

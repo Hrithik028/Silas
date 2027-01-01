@@ -5,7 +5,7 @@ use serde_json::json;
 
 use super::*;
 use crate::{http::mock, tools::Effect};
-use silas_core::model::CheckResult;
+use silas_core::model::{CheckResult, Step};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Proto {
@@ -609,13 +609,14 @@ async fn stream_errors_and_setup_problems_are_reported() {
     let host = Host::new();
     let approver = Answer::new(true);
     let error_turn = (200, "text/event-stream".to_owned(), b"data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"}}\n\n".to_vec());
-    let ran = run_with(Proto::Anthropic, vec![error_turn], Autonomy::AskForRisky, 12, &host, &approver).await;
+    let ran = run_with(Proto::Anthropic, vec![error_turn; 4], Autonomy::AskForRisky, 12, &host, &approver).await;
     assert!(ran.outcome.unwrap_err().to_string().contains("stopped before completing"));
     let cut = (200, "text/event-stream".to_owned(), b"data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n".to_vec());
     let ran = run_with(Proto::Gemini, vec![cut], Autonomy::AskForRisky, 12, &host, &approver).await;
     assert!(ran.outcome.unwrap_err().to_string().contains("disconnected"));
-    let ran = run_with(Proto::OpenRouter, vec![(429, "application/json".into(), b"{}".to_vec())], Autonomy::AskForRisky, 12, &host, &approver).await;
-    assert!(ran.outcome.unwrap_err().to_string().contains("rate limit"));
+    let ran = run_with(Proto::OpenRouter, vec![(429, "application/json".into(), b"{}".to_vec()); 4], Autonomy::AskForRisky, 12, &host, &approver).await;
+    assert!(ran.outcome.unwrap_err().to_string().contains("too many requests"));
+    assert_eq!(ran.requests.len(), 4);
 
     let request = AgentRequest {
         connection: BotConnection { provider: Provider::OpenAiCompatible, model: "m".into(), ..BotConnection::default() },
@@ -947,5 +948,71 @@ async fn a_declined_change_and_a_bot_that_skips_checks_get_no_reminder() {
         let turns = vec![model_turn(Proto::Anthropic, "", &[call("c1", "delete_file", r#"{"q":"a"}"#)]), model_turn(Proto::Anthropic, "Done.", &[])];
         let ran = run_with(Proto::Anthropic, turns, Autonomy::AskForRisky, 12, &host, &Answer::new(approve)).await;
         assert_eq!(ran.outcome.unwrap().check, None);
+    }
+}
+
+/// A model turn that the provider ended at its length limit.
+fn cut_turn(proto: Proto, text: &str) -> (u16, String, Vec<u8>) {
+    let (status, content_type, body) = model_turn(proto, text, &[]);
+    let body = String::from_utf8(body).unwrap();
+    let body = match proto {
+        Proto::OpenAi | Proto::Xai => {
+            let ended = json!({"type": "response.incomplete", "response": {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}}});
+            format!("{}{}", &body[..body.rfind("data: ").unwrap()], sse(&[ended]))
+        }
+        Proto::Anthropic => body.replace("end_turn", "max_tokens"),
+        Proto::Gemini | Proto::OpenRouter | Proto::Compatible => body.replace(r#""finish_reason":"stop""#, r#""finish_reason":"length""#),
+        Proto::Ollama => body.replace(r#""done":true"#, r#""done":true,"done_reason":"length""#),
+    };
+    (status, content_type, body.into_bytes())
+}
+
+#[tokio::test]
+async fn a_reply_cut_at_its_length_limit_goes_on_where_it_stopped() {
+    for proto in ALL {
+        let turns = vec![cut_turn(proto, "First half, sec"), model_turn(proto, "ond half.", &[])];
+        let ran = run_with(proto, turns, Autonomy::AskForRisky, 12, &Host::new(), &Answer::new(true)).await;
+        assert_eq!(ran.outcome.unwrap().text, "First half, second half.", "{proto:?}");
+        assert!(ran.requests[1].contains("First half, sec") && ran.requests[1].contains("Go on exactly where it stopped"), "{proto:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_model_that_thinks_past_its_limit_gets_more_room_once() {
+    for proto in [Proto::Compatible, Proto::Ollama] {
+        let turns = vec![cut_turn(proto, ""), model_turn(proto, "Here it is.", &[])];
+        let ran = run_with(proto, turns, Autonomy::AskForRisky, 12, &Host::new(), &Answer::new(true)).await;
+        assert_eq!(ran.outcome.unwrap().text, "Here it is.", "{proto:?}");
+        let ran = run_with(proto, vec![cut_turn(proto, ""), cut_turn(proto, "")], Autonomy::AskForRisky, 12, &Host::new(), &Answer::new(true)).await;
+        assert!(ran.outcome.unwrap_err().to_string().contains("used up its reply length"), "{proto:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_busy_service_is_asked_again_without_losing_the_work_so_far() {
+    for proto in ALL {
+        let busy = (503, "application/json".to_owned(), b"{}".to_vec());
+        let turns = vec![model_turn(proto, "", &[call("a", "lookup", r#"{"q":"one"}"#)]), busy.clone(), busy, model_turn(proto, "Done.", &[])];
+        let host = Host::new();
+        let ran = run_with(proto, turns, Autonomy::AskForRisky, 12, &host, &Answer::new(true)).await;
+        assert_eq!(ran.outcome.unwrap().text, "Done.", "{proto:?}");
+        assert_eq!(host.called().len(), 1, "{proto:?}");
+    }
+}
+
+#[test]
+fn what_earlier_replies_did_is_sent_back_as_tool_calls() {
+    let steps = vec![Step { tool: "lookup".into(), arguments: r#"{"q":"jobs"}"#.into(), ok: true, output: "https://jobs.example/7".into() }];
+    let mut history = history();
+    history.push(Message { role: "assistant".into(), text: "Found one.".into(), steps, ..Message::default() });
+    history.push(Message { role: "user".into(), text: "Open it".into(), ..Message::default() });
+    let specs = with_connector_tool(Host::new().specs());
+    for proto in ALL.into_iter().filter(|proto| *proto != Proto::Ollama) {
+        let connection = BotConnection { provider: proto.provider(), model: "m".into(), workspace_actions: false, base_url: "http://127.0.0.1:1".into() };
+        let body = Conversation::api(&connection, "m", "", &history, &specs, None).unwrap().body().to_string();
+        let places = [proto.result_marker(), "https://jobs.example/7", "Found one.", "Open it"].map(|part| body.find(part).unwrap_or_else(|| panic!("{proto:?}: no {part} in {body}")));
+        assert!(places[1] < places[2] && places[2] < places[3], "{proto:?}: {body}");
+        let body = Conversation::api(&connection, "m", "", &history, &[], None).unwrap().body().to_string();
+        assert!(!body.contains("jobs.example"), "{proto:?}: a request without tools can't hold calls");
     }
 }

@@ -1,6 +1,6 @@
 use anyhow::{bail, ensure, Context, Result};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use silas_core::model::Message;
+use silas_core::model::{Message, Step};
 
 use crate::{http, retry::retryable};
 
@@ -8,7 +8,7 @@ pub const OLLAMA_URL: &str = "http://127.0.0.1:11434";
 pub(crate) const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 pub(crate) const MAX_CONTEXT_BYTES: usize = 192 * 1024;
 const MAX_INSTRUCTIONS_BYTES: usize = 48 * 1024;
-const MAX_CONTEXT_MESSAGES: usize = 24;
+const MAX_CONTEXT_MESSAGES: usize = 80;
 pub(crate) const MAX_RESPONSE_TOKENS: u32 = 1536;
 
 #[derive(Deserialize)]
@@ -44,6 +44,9 @@ pub(crate) fn cloud_name(name: &str) -> bool {
 pub(crate) struct Turn {
     pub(crate) role: &'static str,
     pub(crate) content: String,
+    /// The tool calls the bot made before it wrote this.
+    #[serde(skip)]
+    pub(crate) steps: Vec<Step>,
 }
 
 #[derive(Serialize)]
@@ -121,7 +124,8 @@ pub(crate) async fn reads_pictures(base: &str, model: &str) -> bool {
     shown["capabilities"].as_array().is_none_or(|found| found.iter().any(|name| name == "vision"))
 }
 
-pub(crate) fn clip(text: &str, max_bytes: usize) -> &str {
+/// The start of `text`, at most `max_bytes` long, ending between characters.
+pub fn clip(text: &str, max_bytes: usize) -> &str {
     let mut end = text.len().min(max_bytes);
     while !text.is_char_boundary(end) {
         end -= 1;
@@ -162,22 +166,25 @@ pub(crate) fn chat_turn(message: &Message) -> Option<(&'static str, String)> {
 pub(crate) fn prompt(instructions: &str, history: &[Message]) -> Result<Vec<Turn>> {
     let instructions = clip(instructions.trim(), MAX_INSTRUCTIONS_BYTES);
     let mut remaining = MAX_CONTEXT_BYTES - instructions.len();
-    let mut history = history.iter().rev().filter_map(chat_turn);
-    let (role, content) = history.next().context("Enter a message to send.")?;
+    let mut history = history.iter().rev().filter_map(|message| chat_turn(message).map(|turn| (turn, &message.steps)));
+    let ((role, content), _) = history.next().context("Enter a message to send.")?;
     ensure!(role == "user", "The latest chat message must be from you.");
     ensure!(content.len() <= remaining, "This message is too long for the local context limit.");
     remaining -= content.len();
 
-    let mut turns = vec![Turn { role, content }];
-    for (role, content) in history.take(MAX_CONTEXT_MESSAGES - 1) {
+    let mut turns = vec![Turn { role, content, steps: Vec::new() }];
+    for ((role, content), steps) in history.take(MAX_CONTEXT_MESSAGES - 1) {
         if content.len() > remaining {
             break;
         }
         remaining -= content.len();
-        turns.push(Turn { role, content });
+        let size: usize = steps.iter().map(|step| step.arguments.len() + step.output.len()).sum();
+        let steps = if role == "assistant" && size <= remaining { steps.clone() } else { Vec::new() };
+        remaining -= steps.iter().map(|step| step.arguments.len() + step.output.len()).sum::<usize>();
+        turns.push(Turn { role, content, steps });
     }
     if !instructions.is_empty() {
-        turns.push(Turn { role: "system", content: instructions.to_owned() });
+        turns.push(Turn { role: "system", content: instructions.to_owned(), steps: Vec::new() });
     }
     turns.reverse();
     Ok(turns)

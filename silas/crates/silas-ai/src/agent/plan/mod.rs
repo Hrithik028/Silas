@@ -11,6 +11,7 @@ use std::{collections::VecDeque, time::Duration};
 
 use anyhow::{bail, Result};
 use async_trait::async_trait;
+use serde_json::{json, Value};
 use silas_core::model::{Message, Provider};
 use tokio::{process::Command, time::timeout};
 
@@ -93,7 +94,13 @@ pub(super) async fn run<F: FnMut(AgentEvent) + Send>(
 }
 
 fn prompt(instructions: &str, history: &[Message], policy: &Policy) -> Result<String> {
-    let turns = ollama::prompt(instructions, history)?;
+    let turns: Vec<Value> = ollama::prompt(instructions, history)?
+        .into_iter()
+        .map(|turn| match turn.steps.is_empty() {
+            true => json!(turn),
+            false => json!({"role": turn.role, "tools_used_before_this_reply": turn.steps, "content": turn.content}),
+        })
+        .collect();
     let names: Vec<&str> = policy.specs.iter().map(|spec| spec.name.as_str()).collect();
     Ok(format!(
         "Reply to the last user message in this conversation. Return the reply in Markdown. You are the assistant described in it, not a coding agent. \

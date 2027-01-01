@@ -1,10 +1,16 @@
+use std::time::Duration;
+
 use anyhow::{bail, ensure, Context, Result};
 use reqwest::{RequestBuilder, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use silas_core::model::{BotConnection, Message, Provider};
 
-use crate::{http, keys, ollama, retry::retryable, stream::ChatStream};
+use crate::{
+    http, keys, ollama,
+    retry::{passing, passing_after, retryable},
+    stream::ChatStream,
+};
 
 pub(crate) const MAX_OUTPUT_TOKENS: u32 = 4096;
 /// For APIs whose current models think first, which counts towards the same limit.
@@ -320,7 +326,11 @@ pub(crate) async fn post(provider: Provider, url: &str, body: &Value, key: Optio
     let response = authorize(builder, provider, key)
         .send()
         .await
-        .map_err(|error| retryable(format!("Could not reach {label} ({}). Check your internet connection.", describe(&error))))?;
+        .map_err(|error| {
+            let message = format!("Could not reach {label} ({}). Check your internet connection.", describe(&error));
+            // A server on this computer that refuses a connection is not running, and waiting won't start it.
+            if http::is_loopback(url) { retryable(message) } else { passing(message) }
+        })?;
     let status = response.status().as_u16();
     if provider == Provider::LmStudio && !(200..=299).contains(&status) {
         let body = http::read_limited(response, MAX_ERROR_BYTES, "").await.unwrap_or_default();
@@ -334,12 +344,22 @@ pub(crate) async fn post(provider: Provider, url: &str, body: &Value, key: Optio
         );
         bail!("{label} rejected the request (HTTP {status}). Check the model ID and its tool support.");
     }
+    if status == 429 {
+        let wait = response.headers().get("retry-after").and_then(|value| value.to_str().ok()?.trim().parse().ok()).map_or(Duration::ZERO, Duration::from_secs);
+        let body = http::read_limited(response, MAX_ERROR_BYTES, "").await.unwrap_or_default();
+        let body = String::from_utf8_lossy(&body).to_ascii_lowercase();
+        ensure!(
+            !["insufficient_quota", "billing", "credit"].iter().any(|word| body.contains(word)),
+            "{label} says this account has no credit or quota left (HTTP 429). Add credit with {label}, or choose another AI model for this bot."
+        );
+        return Err(passing_after(format!("{label} is getting too many requests right now (HTTP 429). Try again in a few minutes."), wait));
+    }
     match status {
         200..=299 => Ok(response),
         401 | 403 => bail!("{label} rejected this key or its permissions (HTTP {status})."),
-        402 | 429 => bail!("{label} reported a billing, quota, or rate limit issue (HTTP {status})."),
+        402 => bail!("{label} says this account has no credit left (HTTP 402). Add credit with {label}, or choose another AI model for this bot."),
         404 | 422 => bail!("{label} rejected the request (HTTP {status}). Check the model ID and its tool support."),
-        500.. => Err(retryable(format!("{label} returned HTTP {status}."))),
+        408 | 500.. => Err(passing(format!("{label} has a problem right now (HTTP {status}). Try again in a few minutes."))),
         _ => bail!("{label} returned HTTP {status}."),
     }
 }
@@ -873,12 +893,18 @@ mod tests {
         let reply = execute_with_key(request, Some("k"), &mut |_: &str| {}).await.unwrap();
         assert_eq!(reply.actions, [Action::CreateChat { title: "Trip".into() }]);
 
-        for (status, expected) in [(401, "rejected this key"), (429, "rate limit"), (404, "Check the model ID"), (500, "HTTP 500")] {
+        for (status, expected) in [(401, "rejected this key"), (402, "no credit"), (429, "too many requests"), (404, "Check the model ID"), (500, "HTTP 500")] {
             let (base, _server) = mock::serve(status, "application/json", "{}").await;
             let mut request = prepare(&connection(Provider::OpenAiCompatible, false), "m", "", &history()).unwrap();
             request.url = base;
             let error = execute_with_key(request, None, &mut |_: &str| {}).await.unwrap_err();
             assert!(error.to_string().contains(expected), "{error}");
+            assert_eq!(error.is::<crate::Retryable>(), matches!(status, 429 | 500), "{error}");
         }
+        let (base, _server) = mock::serve(429, "application/json", r#"{"error":{"code":"insufficient_quota"}}"#).await;
+        let mut request = prepare(&connection(Provider::OpenAiCompatible, false), "m", "", &history()).unwrap();
+        request.url = base;
+        let error = execute_with_key(request, None, &mut |_: &str| {}).await.unwrap_err();
+        assert!(error.to_string().contains("no credit or quota") && !error.is::<crate::Retryable>(), "{error}");
     }
 }

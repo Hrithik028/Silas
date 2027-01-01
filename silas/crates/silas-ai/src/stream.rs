@@ -1,7 +1,7 @@
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::Value;
 
-use crate::provider::Protocol;
+use crate::{ollama, provider::Protocol, retry::passing};
 
 // The wire stream includes per-token JSON envelopes and a full final Responses object.
 pub(crate) const MAX_WIRE_BYTES: usize = 8 * 1024 * 1024;
@@ -45,11 +45,28 @@ impl SseFrames {
 pub(crate) fn parse_event(data: &str) -> Result<Value> {
     let value: Value = serde_json::from_str(data).context("Provider sent an invalid stream event.")?;
     let kind = value["type"].as_str().unwrap_or_default();
-    ensure!(
-        value["error"].is_null() && !matches!(kind, "error" | "response.failed" | "response.incomplete"),
-        "Provider stopped before completing the reply."
-    );
-    Ok(value)
+    let stopped = matches!(kind, "error" | "response.failed") || (kind == "response.incomplete" && !reached_limit(&value));
+    if value["error"].is_null() && !stopped {
+        return Ok(value);
+    }
+    Err(stopped_early(&value))
+}
+
+/// Whether an OpenAI reply ended only because it reached its length limit.
+pub(crate) fn reached_limit(event: &Value) -> bool {
+    event["type"] == "response.incomplete" && event["response"]["incomplete_details"]["reason"] == "max_output_tokens"
+}
+
+fn stopped_early(event: &Value) -> anyhow::Error {
+    let error = [&event["error"], &event["response"]["error"]].into_iter().find(|error| !error.is_null()).unwrap_or(event);
+    let text = match error["message"].as_str().or(error.as_str()).map(str::trim).filter(|message| !message.is_empty()) {
+        Some(message) => format!("Provider stopped before completing the reply: {}", ollama::clip(message, 300)),
+        None => "Provider stopped before completing the reply.".to_owned(),
+    };
+    let named = format!("{} {}", error["type"], error["code"]).to_ascii_lowercase();
+    let busy = ["overloaded", "server_error", "api_error", "rate_limit", "timeout", "unavailable"].iter().any(|word| named.contains(word));
+    let status = error["code"].as_u64().is_some_and(|code| code == 429 || code >= 500);
+    if busy || status { passing(text) } else { anyhow::anyhow!(text) }
 }
 
 /// Server-sent events from a provider's streaming endpoint, reduced to the visible reply text.
@@ -71,7 +88,7 @@ impl ChatStream {
     }
 
     pub(crate) fn finish(self) -> Result<String> {
-        ensure!(self.done, "Provider disconnected before completing the reply.");
+        ensure!(self.done, passing("Provider disconnected before completing the reply.".into()));
         ensure!(!self.text.trim().is_empty(), "The provider returned an empty reply.");
         Ok(self.text)
     }
@@ -89,7 +106,7 @@ fn dispatch(protocol: Protocol, data: &str, text: &mut String, done: &mut bool, 
     ensure!(!*done, "Provider sent data after the end of its reply.");
     let delta = match protocol {
         Protocol::Responses => match kind {
-            "response.completed" => {
+            "response.completed" | "response.incomplete" => {
                 *done = true;
                 None
             }

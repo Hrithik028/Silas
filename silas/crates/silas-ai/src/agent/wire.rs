@@ -1,18 +1,21 @@
 use std::collections::BTreeMap;
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::{json, Map, Value};
-use silas_core::model::{BotConnection, Message, Provider};
+use silas_core::model::{BotConnection, Message, Provider, Step};
 
 use crate::{
     http,
     images::{self, Image},
     ollama,
     provider::{self, Protocol, MAX_OUTPUT_TOKENS, MAX_THINKING_OUTPUT_TOKENS},
-    stream::{parse_event, SseFrames, MAX_EVENT_BYTES},
+    retry::passing,
+    stream::{parse_event, reached_limit, SseFrames, MAX_EVENT_BYTES},
     tools::ToolSpec,
 };
 
+/// The reply length a local Ollama model may use once a shorter one cut it off.
+const MAX_LONG_OLLAMA_TOKENS: u32 = 8192;
 const MAX_OLLAMA_ERROR_BYTES: usize = 64 * 1024;
 /// Tool results kept in full however long the turn gets.
 const RECENT_RESULTS: usize = 6;
@@ -40,6 +43,8 @@ impl ModelCall {
 pub(crate) struct ModelTurn {
     pub(crate) text: String,
     pub(crate) calls: Vec<ModelCall>,
+    /// The provider ended the turn at its length limit.
+    pub(crate) cut: bool,
 }
 
 pub(crate) struct ToolResult {
@@ -67,6 +72,8 @@ pub(crate) struct Conversation {
     messages: Vec<Value>,
     tools: Vec<Value>,
     generated_ids: usize,
+    /// The most tokens one model turn may have.
+    max_tokens: u32,
     /// Where the pictures from tools are, oldest first: a message and a JSON pointer in it.
     pictures: Vec<(usize, String)>,
     /// Whether the model reads pictures, once that is known.
@@ -145,6 +152,7 @@ impl Conversation {
             messages: Vec::new(),
             tools,
             generated_ids: 0,
+            max_tokens: if protocol == Protocol::Completions { MAX_OUTPUT_TOKENS } else { MAX_THINKING_OUTPUT_TOKENS },
             pictures: Vec::new(),
             sees: None,
         };
@@ -164,6 +172,7 @@ impl Conversation {
             messages: Vec::new(),
             tools: specs.iter().map(function_tool).collect(),
             generated_ids: 0,
+            max_tokens: ollama::MAX_RESPONSE_TOKENS,
             pictures: Vec::new(),
             sees: None,
         };
@@ -180,7 +189,10 @@ impl Conversation {
         if self.wire == Wire::Api(Protocol::Claude) && turns.first().is_some_and(|turn| turn.role == "system") {
             self.system = turns.remove(0).content;
         }
-        self.messages = turns.into_iter().map(|turn| json!(turn)).collect();
+        for turn in turns {
+            self.replay(&turn.steps);
+            self.messages.push(json!(turn));
+        }
         let images = images::latest(history);
         if let Some(last) = self.messages.last_mut().filter(|_| !images.is_empty()) {
             let text = last["content"].as_str().unwrap_or("").to_owned();
@@ -192,13 +204,41 @@ impl Conversation {
         Ok(())
     }
 
-    fn body(&self) -> Value {
+    /// Puts the calls behind an earlier reply back as calls, so what they returned stays apart from what people wrote.
+    fn replay(&mut self, steps: &[Step]) {
+        if steps.is_empty() || self.tools.is_empty() {
+            return;
+        }
+        let (mut calls, mut results) = (Vec::new(), Vec::new());
+        for step in steps {
+            self.generated_ids += 1;
+            let id = format!("call_{}", self.generated_ids);
+            calls.push(ModelCall {
+                id: id.clone(),
+                name: step.tool.clone(),
+                arguments: Ok(parse_arguments(&step.arguments).unwrap_or_else(|start| json!({ "shortened": start }))),
+                extra: None,
+            });
+            results.push(ToolResult { id, name: step.tool.clone(), output: step.output.clone(), ok: step.ok, images: Vec::new() });
+        }
+        self.record(&ModelTurn { text: String::new(), calls, cut: false }, &results);
+    }
+
+    /// Gives the model's next turns more room; false when it already had the most.
+    pub(crate) fn allow_longer(&mut self) -> bool {
+        let most = if self.wire == Wire::Ollama { MAX_LONG_OLLAMA_TOKENS } else { MAX_THINKING_OUTPUT_TOKENS };
+        let raised = self.max_tokens < most;
+        self.max_tokens = most;
+        raised
+    }
+
+    pub(super) fn body(&self) -> Value {
         let mut body = match self.wire {
             Wire::Api(Protocol::Responses) => json!({
-                "model": self.model, "input": self.messages, "max_output_tokens": MAX_THINKING_OUTPUT_TOKENS, "store": false
+                "model": self.model, "input": self.messages, "max_output_tokens": self.max_tokens, "store": false
             }),
             Wire::Api(Protocol::Claude) => {
-                let mut body = json!({"model": self.model, "messages": self.messages, "max_tokens": MAX_THINKING_OUTPUT_TOKENS});
+                let mut body = json!({"model": self.model, "messages": self.messages, "max_tokens": self.max_tokens});
                 // Anthropic only reuses the part of a prompt that a request marks.
                 let keep = json!({"type": "ephemeral"});
                 if !self.system.is_empty() {
@@ -210,10 +250,10 @@ impl Conversation {
                 body
             }
             Wire::Api(Protocol::Completions) => {
-                json!({"model": self.model, "messages": self.messages, "max_tokens": MAX_OUTPUT_TOKENS})
+                json!({"model": self.model, "messages": self.messages, "max_tokens": self.max_tokens})
             }
             Wire::Ollama => json!({
-                "model": self.model, "messages": self.messages, "options": {"num_predict": ollama::MAX_RESPONSE_TOKENS}
+                "model": self.model, "messages": self.messages, "options": {"num_predict": self.max_tokens}
             }),
         };
         body["stream"] = json!(true);
@@ -229,7 +269,7 @@ impl Conversation {
             Wire::Api(protocol) => {
                 let mut response = self.send_api().await?;
                 let mut reader = SseTurn::new(protocol);
-                while let Some(chunk) = response.chunk().await.context("The provider connection closed during the reply.")? {
+                while let Some(chunk) = response.chunk().await.map_err(|_| passing("The provider connection closed during the reply.".into()))? {
                     reader.push(&chunk, on_text)?;
                 }
                 reader.finish()?
@@ -285,14 +325,15 @@ impl Conversation {
             if status == 200 {
                 return Ok(response);
             }
-            if status == 400 && !self.tools.is_empty() {
-                let body = http::read_limited(response, MAX_OLLAMA_ERROR_BYTES, "Ollama returned HTTP 400.").await?;
-                if String::from_utf8_lossy(&body).contains("does not support tools") {
-                    self.tools.clear();
-                    continue;
-                }
+            let body = http::read_limited(response, MAX_OLLAMA_ERROR_BYTES, "").await.unwrap_or_default();
+            if status == 400 && !self.tools.is_empty() && String::from_utf8_lossy(&body).contains("does not support tools") {
+                self.tools.clear();
+                continue;
             }
-            bail!("Ollama returned HTTP {status}.");
+            let error: Value = serde_json::from_slice(&body).unwrap_or_default();
+            let reason = error["error"].as_str().map_or_else(String::new, |reason| format!(": {}", ollama::clip(reason.trim(), 300)));
+            let message = format!("Ollama returned HTTP {status}{reason}");
+            return Err(if status >= 500 { passing(message) } else { anyhow!(message) });
         }
     }
 
@@ -542,12 +583,13 @@ struct SseTurn {
     text: String,
     calls: BTreeMap<u64, PartialCall>,
     call_bytes: usize,
+    cut: bool,
     done: bool,
 }
 
 impl SseTurn {
     fn new(protocol: Protocol) -> Self {
-        Self { protocol, frames: SseFrames::default(), text: String::new(), calls: BTreeMap::new(), call_bytes: 0, done: false }
+        Self { protocol, frames: SseFrames::default(), text: String::new(), calls: BTreeMap::new(), call_bytes: 0, cut: false, done: false }
     }
 
     fn push(&mut self, bytes: &[u8], on_text: &mut impl FnMut(&str)) -> Result<()> {
@@ -598,7 +640,7 @@ impl SseTurn {
         match self.protocol {
             Protocol::Responses => match kind {
                 "response.output_text.delta" | "response.refusal.delta" => self.add_text(value["delta"].as_str(), on_text)?,
-                "response.output_item.done" if value["item"]["type"] == "function_call" => {
+                "response.output_item.done" if value["item"]["type"] == "function_call" && value["item"]["status"] != "incomplete" => {
                     self.add_responses_call(&value["item"])?
                 }
                 "response.completed" => {
@@ -609,6 +651,10 @@ impl SseTurn {
                             self.add_responses_call(item)?;
                         }
                     }
+                }
+                "response.incomplete" if reached_limit(&value) => {
+                    self.cut = true;
+                    self.done = true;
                 }
                 _ => {}
             },
@@ -638,6 +684,7 @@ impl SseTurn {
                         }
                         _ => {}
                     },
+                    "message_delta" => self.cut |= value["delta"]["stop_reason"] == "max_tokens",
                     "message_stop" => self.done = true,
                     _ => {}
                 }
@@ -647,6 +694,7 @@ impl SseTurn {
                 if choice["finish_reason"] == "content_filter" {
                     bail!("The provider's content filter stopped the reply.");
                 }
+                self.cut |= choice["finish_reason"] == "length";
                 let delta = &choice["delta"];
                 self.add_text(delta["content"].as_str().or_else(|| delta["refusal"].as_str()), on_text)?;
                 if let Some(calls) = delta["tool_calls"].as_array() {
@@ -676,13 +724,13 @@ impl SseTurn {
     }
 
     fn finish(self) -> Result<ModelTurn> {
-        ensure!(self.done, "Provider disconnected before completing the reply.");
+        ensure!(self.done, passing("Provider disconnected before completing the reply.".into()));
         let calls = self
             .calls
             .into_values()
             .map(|call| ModelCall { id: call.id, name: call.name, arguments: parse_arguments(&call.arguments), extra: call.extra })
             .collect();
-        Ok(ModelTurn { text: self.text, calls })
+        Ok(ModelTurn { text: self.text, calls, cut: self.cut })
     }
 }
 
@@ -693,6 +741,7 @@ struct OllamaTurn {
     total: usize,
     text: String,
     calls: Vec<ModelCall>,
+    cut: bool,
 }
 
 impl OllamaTurn {
@@ -705,7 +754,7 @@ impl OllamaTurn {
                 let line = std::mem::take(&mut self.line);
                 if self.frame(&line, on_text)? {
                     let text = std::mem::take(&mut self.text);
-                    return Ok(Some(ModelTurn { text, calls: std::mem::take(&mut self.calls) }));
+                    return Ok(Some(ModelTurn { text, calls: std::mem::take(&mut self.calls), cut: self.cut }));
                 }
             }
         }
@@ -741,6 +790,7 @@ impl OllamaTurn {
                 extra: None,
             });
         }
+        self.cut = frame["done_reason"] == "length";
         Ok(frame["done"] == true)
     }
 }

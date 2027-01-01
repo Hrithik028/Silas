@@ -779,7 +779,7 @@ mod tests {
              DROP TABLE routine_events; DROP TABLE routine_watches; DROP TABLE routine_hooks;
              DROP TABLE page_shares; DROP TABLE page_versions; DROP TABLE pages; DROP TABLE allow_rules; DROP TABLE check_ins; DROP TABLE suggestions;
              ALTER TABLE messages DROP COLUMN reply_to; ALTER TABLE bots DROP COLUMN shelf;
-             ALTER TABLE messages DROP COLUMN work_check; ALTER TABLE bots DROP COLUMN skips_checks; UPDATE schema_version SET version = 5;",
+             ALTER TABLE messages DROP COLUMN work_check; ALTER TABLE messages DROP COLUMN steps; ALTER TABLE bots DROP COLUMN skips_checks; UPDATE schema_version SET version = 5;",
         )?;
         drop(store);
 

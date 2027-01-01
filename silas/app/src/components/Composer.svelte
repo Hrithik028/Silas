@@ -403,6 +403,7 @@
     align-items: center;
     gap: 6px;
     margin-left: -6px;
+    container-type: inline-size;
   }
 
   .plus-wrap {
@@ -450,6 +451,7 @@
     align-items: center;
     gap: 6px;
     height: 32px;
+    min-width: 0;
     max-width: 240px;
     padding: 0 10px;
     border-radius: 99px;
@@ -490,6 +492,12 @@
     color: var(--faint);
     margin-right: 6px;
     white-space: nowrap;
+  }
+
+  @container (max-width: 540px) {
+    .hint {
+      display: none;
+    }
   }
 
   .send {

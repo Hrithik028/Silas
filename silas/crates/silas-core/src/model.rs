@@ -180,6 +180,20 @@ pub struct Message {
     /// How the bot checked its work, for a reply that changed something.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<Check>,
+    /// What the bot did for this reply, so it still knows in the next one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<Step>,
+}
+
+/// One tool call behind a reply, cut to what later replies need.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Step {
+    pub tool: String,
+    /// The call's arguments as JSON, or their start.
+    pub arguments: String,
+    pub ok: bool,
+    /// The start of what the bot was told.
+    pub output: String,
 }
 
 /// What a bot looked at before it called a task done. Without items, it changed something and reported no check.

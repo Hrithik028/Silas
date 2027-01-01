@@ -605,7 +605,10 @@ impl PageDriver for EmbeddedDriver {
         let before = self.loads();
         self.open(url.clone()).await?;
         self.wait_for_load(before, LOAD_TIMEOUT).await;
-        ensure!(!self.page.borrow().failed, "The page at {url} could not be opened. Check the address, or try another one.");
+        let shown = self.eval("location.href").await;
+        // WebView2 shows a failed page at chrome-error:, and WebKitGTK goes back to the blank page.
+        let failed = matches!(&shown, Ok(Value::String(at)) if at == BLANK || at.starts_with("chrome-error:"));
+        ensure!(!failed && !self.page.borrow().failed, "The page at {url} could not be opened. Check the address, or try another one.");
         Ok(())
     }
 

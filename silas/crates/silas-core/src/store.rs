@@ -16,7 +16,7 @@ use crate::sealed::DataKey;
 
 pub const DB_FILE: &str = "silas.db";
 
-const STORE_VERSION: i64 = 11;
+const STORE_VERSION: i64 = 12;
 
 const KEY_OPENAI_DEFAULT_MODEL: &str = "openai_default_model";
 const KEY_JOB_FOLDER: &str = "job_folder";
@@ -144,6 +144,8 @@ ALTER TABLE messages ADD COLUMN work_check TEXT;
 ALTER TABLE bots ADD COLUMN skips_checks INTEGER NOT NULL DEFAULT 0;
 ";
 
+const UPGRADE_TO_V12: &str = "ALTER TABLE messages ADD COLUMN steps TEXT;";
+
 /// The workspace database. One connection behind a mutex, so a `Store` can be shared
 /// between threads (`Arc<Store>`).
 pub struct Store {
@@ -235,8 +237,8 @@ impl Store {
         insert_message(&transaction, chat_id, message)?;
         let inserted = transaction.last_insert_rowid();
         transaction.execute(
-            "INSERT INTO messages (chat_id, id, role, kind, text, at, attachments, reply_to, work_check)
-             SELECT chat_id, id, role, kind, text, at, attachments, reply_to, work_check FROM messages
+            "INSERT INTO messages (chat_id, id, role, kind, text, at, attachments, reply_to, work_check, steps)
+             SELECT chat_id, id, role, kind, text, at, attachments, reply_to, work_check, steps FROM messages
              WHERE chat_id = ?1 AND seq >= ?2 AND seq < ?3 ORDER BY seq",
             params![chat_id, from, inserted],
         )?;
@@ -427,6 +429,10 @@ fn migrate(connection: &mut Connection) -> Result<()> {
         transaction.execute_batch(UPGRADE_TO_V11)?;
         current = 11;
     }
+    if current < 12 {
+        transaction.execute_batch(UPGRADE_TO_V12)?;
+        current = 12;
+    }
     transaction.execute("UPDATE schema_version SET version = ?1", [current])?;
     transaction.commit()?;
     Ok(())
@@ -607,9 +613,9 @@ fn insert_chat_children(connection: &Connection, chat: &Chat) -> Result<()> {
 fn insert_message(connection: &Connection, chat_id: &str, message: &Message) -> Result<()> {
     connection
         .prepare_cached(
-            "INSERT INTO messages (chat_id, id, role, kind, text, at, attachments, reply_to, work_check) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT INTO messages (chat_id, id, role, kind, text, at, attachments, reply_to, work_check, steps) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         )?
-        .execute(params![chat_id, message.id, message.role, message.kind, message.text, message.at, to_json(&message.attachments)?, message.reply_to.as_ref().map(to_json).transpose()?, message.check.as_ref().map(to_json).transpose()?])?;
+        .execute(params![chat_id, message.id, message.role, message.kind, message.text, message.at, to_json(&message.attachments)?, message.reply_to.as_ref().map(to_json).transpose()?, message.check.as_ref().map(to_json).transpose()?, (!message.steps.is_empty()).then(|| to_json(&message.steps)).transpose()?])?;
     Ok(())
 }
 
@@ -672,7 +678,7 @@ fn load(connection: &Connection) -> Result<Workspace> {
 
     let mut messages: HashMap<String, Vec<Message>> = HashMap::new();
     let mut statement = connection
-        .prepare("SELECT chat_id, id, role, kind, text, at, attachments, reply_to, work_check FROM messages ORDER BY seq")?;
+        .prepare("SELECT chat_id, id, role, kind, text, at, attachments, reply_to, work_check, steps FROM messages ORDER BY seq")?;
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
         messages.entry(row.get(0)?).or_default().push(Message {
@@ -684,6 +690,7 @@ fn load(connection: &Connection) -> Result<Workspace> {
             attachments: serde_json::from_str(&row.get::<_, String>(6)?).unwrap_or_default(),
             reply_to: row.get::<_, Option<String>>(7)?.and_then(|quote| serde_json::from_str(&quote).ok()),
             check: row.get::<_, Option<String>>(8)?.and_then(|check| serde_json::from_str(&check).ok()),
+            steps: row.get::<_, Option<String>>(9)?.and_then(|steps| serde_json::from_str(&steps).ok()).unwrap_or_default(),
         });
     }
 
@@ -729,7 +736,7 @@ fn load(connection: &Connection) -> Result<Workspace> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Attachment, Check, CheckItem, CheckResult, Provider, Quote, Routine, Shelf};
+    use crate::model::{Attachment, Check, CheckItem, CheckResult, Provider, Quote, Routine, Shelf, Step};
 
     fn message(id: &str, role: &str, at: i64) -> Message {
         Message {
@@ -741,6 +748,7 @@ mod tests {
             attachments: Vec::new(),
             reply_to: None,
             check: None,
+            steps: Vec::new(),
         }
     }
 
@@ -796,7 +804,7 @@ mod tests {
                             }],
                             ..message("m1", "user", 10)
                         },
-                        Message { reply_to: Some(Quote { message_id: "m1".into(), bot_id: Some("b1".into()), author: "Scout".into(), text: "Hi".into() }), check: Some(Check { items: vec![CheckItem { what: "The row is there".into(), result: CheckResult::Passed, proof: "Row 14".into() }], looked: true }), ..message("m2", "assistant", 5) },
+                        Message { reply_to: Some(Quote { message_id: "m1".into(), bot_id: Some("b1".into()), author: "Scout".into(), text: "Hi".into() }), check: Some(Check { items: vec![CheckItem { what: "The row is there".into(), result: CheckResult::Passed, proof: "Row 14".into() }], looked: true }), steps: vec![Step { tool: "lookup".into(), arguments: "{}".into(), ok: true, output: "Row 14".into() }], ..message("m2", "assistant", 5) },
                     ],
                 },
                 Chat {

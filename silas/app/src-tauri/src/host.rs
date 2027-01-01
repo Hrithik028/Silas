@@ -9,7 +9,8 @@ use silas_browser::agent::web_url;
 use silas_browser::BrowserTools;
 use silas_connectors::framework::ConnectorHub;
 use silas_core::memory::MemoryNote;
-use silas_core::model::{Attachment, Bot};
+use silas_core::model::{Attachment, Bot, Chat};
+use silas_core::routines::{local_timezone, Tz};
 use silas_core::skills::{self, Skill};
 use silas_core::triggers::Triggers;
 use tauri::{AppHandle, Emitter};
@@ -19,7 +20,7 @@ use crate::browser::BotBrowser;
 use crate::commands::connectors::{open_browser, session};
 use crate::attachments;
 use crate::checks;
-use crate::commands::replies::apply_action;
+use crate::commands::replies::{apply_action, conversation, sent_at};
 use crate::documents::FileTools;
 use crate::pages::{self, PageTools};
 use crate::dto::BrowserEvent;
@@ -30,6 +31,10 @@ use crate::state::AppState;
 use crate::vault_gate::VaultGate;
 
 const MEMORY_SEARCH_LIMIT: usize = 8;
+const CHAT_SEARCH_LIMIT: usize = 10;
+/// How much of a found message shows, and how much of that stands before the first word found.
+const FOUND_CHARS: usize = 600;
+const FOUND_BEFORE: usize = 150;
 
 /// Tools that change chats or routines; offered only in the bot's own chat with app actions on.
 const APP_ACTION_TOOLS: [&str; 3] = ["create_chat", "rename_chat", "save_routine"];
@@ -81,6 +86,13 @@ pub fn tool_specs(app_actions: bool, application: ApplicationBrowser) -> Vec<Too
             Risk::Safe,
             json!({ "name": text("The skill's name or slug from the skills list.") }),
             &["name"],
+        ),
+        spec(
+            "chat_search",
+            "Search what you and the person wrote in this chat and your other chats, also what is too far back for you to see. Returns matching messages, newest first, with their dates.",
+            Risk::Safe,
+            json!({ "query": text("Words the message contains.") }),
+            &["query"],
         ),
         spec("list_chats", "List your chats with this person: titles and message counts.", Risk::Safe, json!({}), &[]),
         spec(
@@ -233,6 +245,35 @@ fn note_line(note: &MemoryNote) -> String {
     format!("- [{}] {}: {body}", note.id, if note.title.is_empty() { "Untitled" } else { &note.title })
 }
 
+fn in_chat(chat: &Chat, bot_id: &str) -> bool {
+    chat.bot_id.as_deref() == Some(bot_id) || (chat.is_group && chat.member_ids.iter().any(|id| id == bot_id))
+}
+
+/// The newest messages that contain every word of `query`, each with its date, chat and the part around the first word.
+fn find_messages<'a>(chats: impl Iterator<Item = &'a Chat>, query: &str, zone: Tz) -> Vec<String> {
+    let words: Vec<String> = query.to_lowercase().split_whitespace().map(str::to_owned).collect();
+    let mut found: Vec<_> = chats
+        .flat_map(|chat| chat.messages.iter().filter(|m| conversation(m)).map(move |message| (chat, message, message.text.to_lowercase())))
+        .filter(|(_, _, text)| words.iter().all(|word| text.contains(word)))
+        .collect();
+    found.sort_by_key(|(_, message, _)| std::cmp::Reverse(message.at));
+    found
+        .into_iter()
+        .take(CHAT_SEARCH_LIMIT)
+        .map(|(chat, message, text)| {
+            let first = words.iter().filter_map(|word| text.find(word.as_str())).min().unwrap_or_default();
+            let skipped = text[..first].chars().count().saturating_sub(FOUND_BEFORE);
+            let part: String = message.text.chars().skip(skipped).take(FOUND_CHARS).collect();
+            let who = match message.role.as_str() {
+                "user" => "the person",
+                _ if chat.is_group => "a bot",
+                _ => "you",
+            };
+            format!("[{}, {who} in “{}”]\n{}", sent_at(message.at, zone), chat.title, part.trim())
+        })
+        .collect()
+}
+
 /// The tools of one bot turn in one chat.
 pub struct AppToolHost {
     pub app: AppHandle,
@@ -340,12 +381,19 @@ impl AppToolHost {
         Ok(found.iter().map(|note| format!("{}{}", note_line(note), owner(note))).collect::<Vec<_>>().join("\n"))
     }
 
+    fn chat_search(&self, arguments: &Value) -> Result<String> {
+        let query = required(arguments, "query")?;
+        let ws = self.state.ws();
+        let found = find_messages(ws.chats.iter().filter(|c| in_chat(c, &self.bot.id)), &query, local_timezone());
+        Ok(if found.is_empty() { "No message has all of these words. Try fewer or other words.".into() } else { found.join("\n\n") })
+    }
+
     fn list_chats(&self) -> String {
         let ws = self.state.ws();
         let lines: Vec<String> = ws
             .chats
             .iter()
-            .filter(|c| c.bot_id.as_deref() == Some(&self.bot.id) || (c.is_group && c.member_ids.contains(&self.bot.id)))
+            .filter(|c| in_chat(c, &self.bot.id))
             .map(|c| {
                 let current = if c.id == self.chat_id { " (this chat)" } else { "" };
                 let group = if c.is_group { " (group)" } else { "" };
@@ -446,6 +494,7 @@ impl ToolHost for AppToolHost {
                 let skill = find_skill(&all, &wanted).with_context(|| missing_skill(&all, &wanted))?;
                 Ok(format!("# {}\n\n{}", skill.name, skill.body.trim()))
             }
+            "chat_search" => self.chat_search(arguments),
             "list_chats" => Ok(self.list_chats()),
             "read_library_file" => {
                 let wanted = required(arguments, "file")?;
@@ -515,7 +564,7 @@ mod tests {
         assert_eq!(names(&external, Risk::Risky), ["create_chat", "rename_chat", "save_routine", "open_browser", "browser_read_jobs"]);
         assert_eq!(
             names(&external, Risk::Safe),
-            ["memory_save", "memory_search", "memory_forget", "load_skill", "list_chats", "read_library_file"]
+            ["memory_save", "memory_search", "memory_forget", "load_skill", "chat_search", "list_chats", "read_library_file"]
         );
         let embedded = tool_specs(true, ApplicationBrowser::Embedded);
         assert_eq!(names(&embedded, Risk::Risky), ["create_chat", "rename_chat", "save_routine", "open_browser"]);
@@ -565,6 +614,21 @@ mod tests {
                 assert!(spec.parameters["properties"].get(field.as_str().unwrap()).is_some(), "{}", spec.name);
             }
         }
+    }
+
+    #[test]
+    fn earlier_messages_are_found_by_all_their_words_newest_first() {
+        let said = |text: &str, at: i64| silas_core::model::Message { at, ..crate::state::new_message("user", text.into()) };
+        let long = format!("{} The Parramatta recruiter is Dana.", "intro ".repeat(200));
+        let chats = [
+            Chat { title: "Jobs".into(), messages: vec![said("Call the recruiter", 1), said(&long, 2)], ..Chat::default() },
+            Chat { title: "Trip".into(), messages: vec![said("A RECRUITER in Parramatta", 3)], ..Chat::default() },
+        ];
+        let found = find_messages(chats.iter(), "recruiter parramatta", Tz::UTC);
+        assert_eq!(found.len(), 2);
+        assert!(found[0].starts_with("[Thu 1 Jan 1970, 00:00, the person in “Trip”]"), "{}", found[0]);
+        assert!(found[1].ends_with("recruiter is Dana.") && found[1].len() < 400, "{}", found[1]);
+        assert!(find_messages(chats.iter(), "recruiter sydney", Tz::UTC).is_empty());
     }
 
     #[test]

@@ -96,10 +96,27 @@ const ACCOUNT_JOBS: &str = r#"<!doctype html><title>Jobs</title>
 const CAPTCHA: &str = r#"<!doctype html><title>Check</title>
 <p>Verify you are human</p><div class="g-recaptcha" style="width:300px;height:80px"></div>"#;
 
+const COMPONENT: &str = r#"<!doctype html><title>Shadow</title><p id=o>waiting</p><x-b></x-b><script>customElements.define("x-b",class extends HTMLElement{constructor(){super();this.attachShadow({mode:"open"}).innerHTML="<div><button>Accept cookies</button></div>";this.shadowRoot.querySelector("button").onclick=()=>o.textContent="accepted"}})</script>"#;
+
+/// Keeps its own copy of the text, as Lexical and ProseMirror do, and undoes changes made straight to the page.
+const EDITOR: &str = r#"<!doctype html><title>Editor</title><div id=e contenteditable=true aria-label=Message style="min-height:40px"><p><br></p></div><button onclick="o.textContent='state: '+state">Check</button><p id=o></p><script>let state="";const e=document.getElementById("e");e.addEventListener("beforeinput",v=>{v.preventDefault();state=v.data||v.dataTransfer?.getData("text/plain")||"";busy=1;e.innerHTML="<p></p>";e.firstChild.textContent=state;setTimeout(()=>busy=0)});let busy=0;new MutationObserver(()=>{if(busy)return;busy=1;e.innerHTML="<p></p>";e.firstChild.textContent=state;setTimeout(()=>busy=0)}).observe(e,{childList:true,subtree:true,characterData:true})</script>"#;
+
+const LATE: &str = r#"<!doctype html><title>Late</title><p>Loading</p>
+<script>setTimeout(() => document.body.innerHTML = '<p>Results ready</p>', 1200)</script>"#;
+
+const LABELLED: &str = r#"<!doctype html><title>Questions</title><style>input{display:none}</style>
+<input type="checkbox" id="y"><label for="y">Yes I can</label><label>Resume <input type="file"></label>
+<iframe src="/results?frame" title="Form" width="400" height="200"></iframe>"#;
+
 fn page(path: &str) -> String {
     let (route, query) = path.split_once('?').unwrap_or((path, ""));
     match route {
         "/form" => FORM.into(),
+        "/component" => COMPONENT.into(),
+        "/editor" => EDITOR.into(),
+        "/late" => LATE.into(),
+        "/labelled" => LABELLED.into(),
+        "/long" => format!("<!doctype html><title>Long</title>{}<p>Closing date: 9 March</p>", "<p>About the role and the team.</p>".repeat(1000)),
         "/search" => SEARCH.into(),
         "/login" => LOGIN.into(),
         "/login-code" => LOGIN_WITH_CODE.into(),
@@ -480,4 +497,40 @@ async fn a_bot_that_goes_on_after_the_password_still_ends_up_signed_in() {
     println!("after the click: {clicked}");
     let jobs = browser.open("/account-jobs").await;
     assert!(jobs.contains("Signed in"), "{jobs}");
+}
+
+#[tokio::test]
+async fn pages_are_read_whole_and_used_however_they_are_built() {
+    let Some(browser) = Browser::start("whole pages").await else { return };
+    let first = browser.open("/long").await;
+    assert!(first.ends_with("[Part 1 of 3. Call this again with part 2 for more.]"), "{first}");
+    for tool in ["browser_snapshot", "browser_read"] {
+        let last = browser.call(tool, json!({"part": 3})).await;
+        assert!(last.contains("Closing date: 9 March") && last.ends_with("[Part 3 of 3, the last.]"), "{last}");
+    }
+
+    let late = browser.open("/late").await;
+    assert!(late.contains("Results ready"), "{late}");
+
+    browser.open("/component").await;
+    let found = browser.call("browser_find", json!({"text": "accept"})).await;
+    let clicked = browser.call("browser_click", json!({"ref": reference(&found, "Accept cookies")})).await;
+    assert!(!clicked.contains("on top of it"), "{clicked}");
+    let read = browser.call("browser_read", json!({})).await;
+    assert!(read.contains("accepted") && read.contains("Accept cookies"), "{read}");
+
+    let editor = browser.open("/editor").await;
+    for text in ["Hello Sam", "Second try"] {
+        browser.call("browser_type", json!({"ref": reference(&editor, "Message"), "text": text})).await;
+        assert_eq!(browser.eval("state").await, text);
+    }
+
+    let page = browser.open("/labelled").await;
+    assert!(page.contains("checkbox \"Yes I can\" unchecked"), "{page}");
+    assert!(page.contains(&format!("open {}/results?frame]", browser.base)), "{page}");
+    browser.call("browser_click", json!({"ref": reference(&page, "Yes I can")})).await;
+    assert_eq!(browser.eval("document.getElementById('y').checked").await, true);
+    let file = browser.call("browser_click", json!({"ref": reference(&page, "file \"Resume")})).await;
+    assert!(file.starts_with("ERROR") && file.contains("take over the browser"), "{file}");
+    browser.driver.close().await;
 }

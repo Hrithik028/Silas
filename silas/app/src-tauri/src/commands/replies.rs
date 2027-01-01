@@ -7,8 +7,10 @@ use anyhow::{ensure, Context, Result};
 use serde::Serialize;
 use serde_json::json;
 use silas_ai::agent::{self, AgentEvent, AgentRequest};
+use silas_ai::ollama::clip;
 use silas_ai::{subscription, Action, ConnectedTask, Inbox, NoInbox, ToolCall};
-use silas_core::model::{Attachment, Bot, Chat, Check, Message, Provider, Quote, Routine};
+use silas_core::model::{Attachment, Bot, Chat, Check, Message, Provider, Quote, Routine, Step};
+use silas_core::routines::{local_timezone, Tz};
 use silas_core::rules::SavedRule;
 use silas_core::skills::{self, Skill};
 use silas_connectors::builtin::JobsConnector;
@@ -21,31 +23,86 @@ use silas_core::sealed;
 use crate::approval::AppApprover;
 use crate::attachments;
 use crate::commands::chats::save_details;
-use crate::dto::{message_view, AttachmentView, MessageView, ProposedAction, ReplyDelta, ReplyDone, ReplyError, ReplyPickedUp, ToolEvent, WorkspaceView};
+use crate::dto::{chat_view, message_view, speaker_prefix, AttachmentView, MessageView, ProposedAction, ReplyDelta, ReplyDone, ReplyError, ReplyPickedUp, ToolEvent, WorkspaceView};
 use crate::host::{AppToolHost, ApplicationBrowser};
 use crate::routines::Proposal;
-use crate::running::ChatInbox;
+use crate::running::{ChatInbox, Progress, Stopped};
 use crate::sign_in::SignIns;
 use crate::pages::PageTools;
 use crate::prompt::{system_prompt, SkillAccess};
 use crate::tool_lessons::with_note;
 use crate::state::{find_chat, lock, new_id, new_message, text, AppState, Pending, PendingAction, Res, Shared};
 
-const HISTORY: usize = 40;
+/// The most messages of its chat a bot reads. Dropping several at once keeps the start the same from one
+/// reply to the next, which providers need to reuse what they have already read.
+const HISTORY: usize = 60;
+const DROPPED_AT_ONCE: usize = 20;
+/// Earlier replies that still show what their tools returned, shortened; the newest one shows more.
+const SHORTENED_REPLIES: usize = 2;
+const SHORTENED_BYTES: usize = 300;
+const CARRY_ON: &str = "[This is from Silas, not from the person: your reply above ended before you had finished. Carry on from where it stopped, without repeating it.]";
+pub(crate) const CUT_OFF: &str = "*Cut off here.*";
+pub(crate) const STOPPED: &str = "*Stopped here.*";
 const QUOTE_CHARS: usize = 400;
+const PREVIEW_BYTES: usize = 300;
 
-fn conversation(message: &Message) -> bool {
+pub(crate) fn conversation(message: &Message) -> bool {
     matches!(message.role.as_str(), "user" | "assistant" | "bot")
         && matches!(message.kind.as_str(), "" | "text" | "options")
         && !message.text.trim().is_empty()
 }
 
-/// The recent conversation without the messages still waiting to be read.
-fn history(chat: &Chat, waiting: &[String]) -> Vec<Message> {
-    let mut recent: Vec<Message> =
-        chat.messages.iter().rev().filter(|m| conversation(m) && !waiting.contains(&m.id)).take(HISTORY).cloned().collect();
-    recent.reverse();
+/// What Silas itself answered in the chat, such as a job scan's result.
+fn app_answer(message: &Message) -> bool {
+    message.role == "app" && matches!(message.kind.as_str(), "" | "text") && !message.text.trim().is_empty()
+}
+
+/// The recent conversation without the messages still waiting to be read: the person's messages
+/// with their time, and the newest replies with what their tools returned, in a group only `me`'s own.
+fn history(chat: &Chat, waiting: &[String], me: Option<&Bot>, zone: Tz) -> Vec<Message> {
+    let read: Vec<&Message> = chat.messages.iter().filter(|m| (conversation(m) || app_answer(m)) && !waiting.contains(&m.id)).collect();
+    let dropped = read.len().saturating_sub(HISTORY).div_ceil(DROPPED_AT_ONCE) * DROPPED_AT_ONCE;
+    let mut recent: Vec<Message> = read[dropped..].iter().map(|m| shown(m, zone)).collect();
+    if chat.is_group {
+        let own = me.map(|bot| speaker_prefix(&bot.name));
+        recent.iter_mut().filter(|m| !own.as_ref().is_some_and(|own| m.text.starts_with(own))).for_each(|m| m.steps.clear());
+    }
+    for (newer, message) in recent.iter_mut().rev().filter(|m| !m.steps.is_empty()).enumerate() {
+        if newer > SHORTENED_REPLIES {
+            message.steps.clear();
+        } else if newer > 0 {
+            message.steps.iter_mut().for_each(shorten);
+        }
+    }
+    if !chat.is_group && recent.last().is_some_and(|m| m.role != "user") {
+        recent.push(new_message("user", CARRY_ON.into()));
+    }
     recent
+}
+
+fn shown(message: &Message, zone: Tz) -> Message {
+    let text = match message.role.as_str() {
+        "user" if message.at > 0 => format!("[{}]\n{}", sent_at(message.at, zone), message.text),
+        "app" => format!("[Silas showed this itself, you did not write it:]\n{}", message.text),
+        _ => return message.clone(),
+    };
+    let role = if message.role == "app" { "assistant" } else { "user" };
+    Message { role: role.into(), text, ..message.clone() }
+}
+
+pub(crate) fn sent_at(at: i64, zone: Tz) -> String {
+    chrono::DateTime::from_timestamp_millis(at).unwrap_or_default().with_timezone(&zone).format("%a %-d %b %Y, %H:%M").to_string()
+}
+
+fn shorten(step: &mut Step) {
+    step.arguments = clip(&step.arguments, SHORTENED_BYTES).to_owned();
+    step.output = clip(&step.output, SHORTENED_BYTES).to_owned();
+}
+
+/// How the bot should read its chat: the times in it, and where the rest of a long one is.
+fn reading_note(zone: Tz, access: SkillAccess) -> String {
+    let search = if access == SkillAccess::Tools { " A long chat shows only its newest messages; chat_search finds earlier ones, also in your other chats." } else { "" };
+    format!("Each message from the person starts with when it was sent ({} time), so the newest one tells you today's date. Don't start your own replies that way.{search}", zone.name())
 }
 
 fn title_from(text: &str) -> String {
@@ -152,7 +209,7 @@ fn emit_picked_up(app: &AppHandle, chat_id: &str, said: Option<MessageView>, mes
 /// Keeps what the bot said before it read the messages as a message of its own above them.
 pub(crate) fn picked_up(app: &AppHandle, state: &AppState, chat_id: &str, said: String, messages: &[Message]) {
     let next = messages.first().map(|m| m.id.as_str()).unwrap_or_default();
-    let said = if said.is_empty() { None } else { Some(state.insert_before(chat_id, new_message("assistant", said), next)) };
+    let said = if said.is_empty() { None } else { Some(state.insert_before(chat_id, Message { steps: state.replies.take_steps(chat_id), ..new_message("assistant", said) }, next)) };
     let said = match said.transpose() {
         Ok(saved) => saved.map(|message| view(state, chat_id, &message)),
         Err(error) => {
@@ -161,6 +218,61 @@ pub(crate) fn picked_up(app: &AppHandle, state: &AppState, chat_id: &str, said: 
         }
     };
     emit_picked_up(app, chat_id, said, messages);
+}
+
+/// The message that keeps how far a reply got; a group's names the bot that wrote it.
+fn unfinished(state: &AppState, chat_id: &str, progress: Progress, mark: &str) -> Option<Message> {
+    let speaker = {
+        let ws = state.ws();
+        let in_group = ws.chats.iter().any(|c| c.id == chat_id && c.is_group);
+        ws.bots.iter().find(|b| in_group && b.id == progress.bot_id).map(|b| speaker_prefix(&b.name)).unwrap_or_default()
+    };
+    let message = progress.into_message(mark)?;
+    Some(Message { text: format!("{speaker}{}", message.text), ..message })
+}
+
+/// Saves how far a reply got before it failed and shows it in the chat.
+pub(crate) fn keep_cut_off(app: &AppHandle, state: &AppState, chat_id: &str) {
+    let progress = state.replies.take_progress(chat_id);
+    let bot_id = progress.bot_id.clone();
+    let Some(message) = unfinished(state, chat_id, progress, CUT_OFF) else { return };
+    match state.append(chat_id, message) {
+        Ok(saved) => {
+            let message = Some(view(state, chat_id, &saved));
+            emit_done(app, ReplyDone { chat_id: chat_id.to_owned(), bot_id: Some(bot_id), message, actions: Vec::new(), more: true });
+        }
+        Err(error) => eprintln!("The start of the reply could not be saved: {error:#}"),
+    }
+}
+
+/// Ends the chat's reply and saves how far it got; false when none was running.
+pub(crate) fn stop_reply(app: &AppHandle, state: &AppState, chat_id: &str) -> bool {
+    let stopped = state.replies.stop(chat_id);
+    state.approvals.cancel_chat(chat_id);
+    let Some(Stopped { progress, unread }) = stopped else { return false };
+    if let Some(message) = unfinished(state, chat_id, progress, STOPPED) {
+        let saved = match unread {
+            Some(next) => state.insert_before(chat_id, message, &next),
+            None => state.append(chat_id, message),
+        };
+        match saved {
+            Ok(_) => show_chat(app, state, chat_id),
+            Err(error) => eprintln!("The stopped reply could not be saved: {error:#}"),
+        }
+    }
+    true
+}
+
+/// Shows the Silas window what changed in a chat from outside it.
+pub(crate) fn show_chat(app: &AppHandle, state: &AppState, chat_id: &str) {
+    let view = {
+        let ws = state.ws();
+        ws.chats.iter().find(|c| c.id == chat_id).map(|chat| chat_view(chat, &ws.bots))
+    };
+    if let Some(mut view) = view {
+        state.mark_waiting(&mut view);
+        let _ = app.emit("chat:changed", view);
+    }
 }
 
 pub(crate) fn emit_done(app: &AppHandle, done: ReplyDone) {
@@ -251,6 +363,7 @@ pub(crate) struct TurnReply {
     /// Documents the bot made this turn, attached to its reply.
     pub(crate) files: Vec<Attachment>,
     pub(crate) check: Option<Check>,
+    pub(crate) steps: Vec<Step>,
 }
 
 /// Finds out whether the bots of this chat can use tools; [`turn`] and [`skills_for`] rely on it.
@@ -277,6 +390,8 @@ pub(crate) fn turn(state: &AppState, bot: &Bot, chat: &Chat, openai_default: &st
     let notes = state.store.memory_list(&bot.id).unwrap_or_default();
     let user_name = state.user_name();
     let (skills, access) = skills_for(state, bot);
+    let zone = local_timezone();
+    let instructions = [system_prompt(&bot.instructions, &user_name, &notes, &skills, access), reading_note(zone, access)].join("\n\n").trim().to_owned();
     Turn {
         bot: bot.clone(),
         chat_id: chat.id.clone(),
@@ -284,8 +399,8 @@ pub(crate) fn turn(state: &AppState, bot: &Bot, chat: &Chat, openai_default: &st
         asked: false,
         request: AgentRequest {
             connection: bot.connection.clone(),
-            instructions: system_prompt(&bot.instructions, &user_name, &notes, &skills, access),
-            history: history(chat, &state.replies.waiting_ids(&chat.id)),
+            instructions,
+            history: history(chat, &state.replies.waiting_ids(&chat.id), Some(bot), zone),
             session_key: state.session_key(bot.connection.provider),
             openai_default_model: openai_default.to_owned(),
             autonomy: bot.autonomy,
@@ -295,7 +410,9 @@ pub(crate) fn turn(state: &AppState, bot: &Bot, chat: &Chat, openai_default: &st
     }
 }
 
-fn emit_tool(app: &AppHandle, state: &AppState, chat_id: &str, bot_id: &str, event: AgentEvent) {
+/// Shows an event of a running reply in the chat and remembers it for a reply that ends early.
+pub(crate) fn emit_event(app: &AppHandle, state: &AppState, chat_id: &str, bot_id: &str, event: AgentEvent) {
+    state.replies.note(chat_id, &event);
     let tool = match event {
         AgentEvent::PickedUp { said, messages } => return picked_up(app, state, chat_id, said, &messages),
         AgentEvent::Delta(text) => {
@@ -305,8 +422,8 @@ fn emit_tool(app: &AppHandle, state: &AppState, chat_id: &str, bot_id: &str, eve
         AgentEvent::ToolStarted { id, name, arguments } => {
             ToolEvent { chat_id, bot_id, id, name, phase: "started", ok: None, preview: None, arguments: Some(arguments) }
         }
-        AgentEvent::ToolFinished { id, name, ok, output_preview } => {
-            ToolEvent { chat_id, bot_id, id, name, phase: "finished", ok: Some(ok), preview: Some(output_preview), arguments: None }
+        AgentEvent::ToolFinished { id, name, ok, output } => {
+            ToolEvent { chat_id, bot_id, id, name, phase: "finished", ok: Some(ok), preview: Some(clip(&output, PREVIEW_BYTES).to_owned()), arguments: None }
         }
         AgentEvent::Declined { id, name } => {
             ToolEvent { chat_id, bot_id, id, name, phase: "declined", ok: None, preview: None, arguments: None }
@@ -319,6 +436,7 @@ pub(crate) async fn run_turn(app: &AppHandle, state: &Arc<AppState>, turn: Turn)
     let Turn { bot, chat_id, own_chat, asked, mut request } = turn;
     request.instructions = with_note(&request.instructions, &state.tool_lessons.note(&bot.id));
     if !asked {
+        state.replies.follow(&chat_id, &bot.id, true);
         let _ = app.emit("reply:delta", ReplyDelta { chat_id: &chat_id, bot_id: &bot.id, text: "" });
     }
     let apps = if asked { None } else { crate::apps::for_turn(app, state, &bot) };
@@ -358,13 +476,14 @@ pub(crate) async fn run_turn(app: &AppHandle, state: &Arc<AppState>, turn: Turn)
     let outcome = agent::run(request, &host, &approver, inbox.as_ref(), move |event| {
         crate::apps::notice_event(apps.as_deref(), &event);
         if !asked {
-            emit_tool(&emitter, &worker, &id, &bot_id, event);
+            emit_event(&emitter, &worker, &id, &bot_id, event);
         }
     })
     .await?;
     state.tool_lessons.learn(&host.bot.id, &outcome.steps);
     let files = host.take_made();
-    Ok(TurnReply { text: outcome.text, actions: Vec::new(), connected_task: outcome.connected_task, files, check: outcome.check })
+    let steps = if asked { Vec::new() } else { state.replies.take_steps(&host.chat_id) };
+    Ok(TurnReply { text: outcome.text, actions: Vec::new(), connected_task: outcome.connected_task, files, check: outcome.check, steps })
 }
 
 /// Runs one turn of `target` on a question from `asker`, outside any chat's history, and returns its answer.
@@ -441,7 +560,10 @@ fn reply_work(app: &AppHandle, state: &Arc<AppState>, chat_id: &str, body: &str)
         let bot_id = next.bot.id.clone();
         match run_turn(&app, &worker, next).await {
             Ok(reply) => finish_bot_reply(&app, &worker, &id, &bot_id, reply),
-            Err(error) => emit_error(&app, &id, text(error)),
+            Err(error) => {
+                keep_cut_off(&app, &worker, &id);
+                emit_error(&app, &id, text(error));
+            }
         }
     }))
 }
@@ -458,7 +580,7 @@ pub(crate) fn offer(state: &AppState, chat_id: &str, actions: Vec<Action>, conne
 fn finish_bot_reply(app: &AppHandle, state: &AppState, chat_id: &str, bot_id: &str, reply: TurnReply) {
     let mut message = None;
     if !reply.text.trim().is_empty() || !reply.files.is_empty() {
-        let reply_message = Message { attachments: reply.files, check: reply.check, ..new_message("assistant", reply.text) };
+        let reply_message = Message { attachments: reply.files, check: reply.check, steps: reply.steps, ..new_message("assistant", reply.text) };
         match state.append(chat_id, reply_message) {
             Ok(saved) => message = Some(view(state, chat_id, &saved)),
             Err(error) => return emit_error(app, chat_id, format!("The reply arrived but could not be saved: {error:#}")),
@@ -483,10 +605,9 @@ pub async fn group_send(
 }
 
 #[tauri::command]
-pub async fn reply_stop(shared: State<'_, Shared>, chat_id: String) -> Res<()> {
+pub async fn reply_stop(app: AppHandle, shared: State<'_, Shared>, chat_id: String) -> Res<()> {
     let state = shared.get()?;
-    state.replies.stop(&chat_id);
-    state.approvals.cancel_chat(&chat_id);
+    stop_reply(&app, &state, &chat_id);
     Ok(())
 }
 
@@ -712,12 +833,55 @@ mod tests {
     fn history_keeps_recent_conversation_messages_only() {
         let mut chat = Chat::default();
         chat.messages.push(new_message("app", "Renamed".into()));
-        for i in 0..50 {
-            chat.messages.push(new_message(if i % 2 == 0 { "user" } else { "assistant" }, format!("m{i}")));
+        for i in 0..70 {
+            chat.messages.push(said(if i % 2 == 0 { "user" } else { "assistant" }, &format!("m{i}"), 0));
         }
-        let kept = history(&chat, &[]);
-        assert_eq!(kept.len(), HISTORY);
-        assert_eq!(kept.last().unwrap().text, "m49");
-        assert!(kept.iter().all(|m| m.role != "app"));
+        let kept = history(&chat, &["none".into()], None, Tz::UTC);
+        assert_eq!(kept.first().unwrap().text, "m19", "older ones go {DROPPED_AT_ONCE} at a time");
+        assert_eq!(kept[kept.len() - 2].text, "m69");
+        let mut note = said("app", "Opened the lead", 0);
+        note.kind = "note".into();
+        chat.messages.push(note);
+        assert_eq!(history(&chat, &[], None, Tz::UTC).len(), kept.len(), "a room's rows are not conversation");
+    }
+
+    fn said(role: &str, text: &str, at: i64) -> Message {
+        Message { at, ..new_message(role, text.into()) }
+    }
+
+    fn did(text: &str) -> Message {
+        let step = Step { tool: "browser_read".into(), arguments: "{}".into(), ok: true, output: "x".repeat(1000) };
+        Message { steps: vec![step], ..said("assistant", text, 0) }
+    }
+
+    #[test]
+    fn a_bot_reads_when_the_person_wrote_and_what_silas_showed() {
+        let messages = vec![said("user", "Scan my jobs", 1_798_808_492_000), said("app", "3 new jobs", 0), said("user", "Open the first", 1_798_812_092_000)];
+        let chat = Chat { messages, ..Chat::default() };
+        let read = history(&chat, &[], None, Tz::Australia__Sydney);
+        assert_eq!(read[0].text, "[Sat 2 Jan 2027, 00:01]\nScan my jobs");
+        assert_eq!((read[1].role.as_str(), read[1].text.ends_with("\n3 new jobs")), ("assistant", true));
+        assert_eq!(read[2].text, "[Sat 2 Jan 2027, 01:01]\nOpen the first");
+    }
+
+    #[test]
+    fn only_the_newest_replies_show_what_their_tools_returned() {
+        let messages = vec![did("one"), did("two"), did("three"), did("four"), said("user", "And?", 0)];
+        let mut chat = Chat { messages, ..Chat::default() };
+        let sizes = |chat: &Chat| history(chat, &[], None, Tz::UTC).iter().map(|m| m.steps.first().map_or(0, |s| s.output.len())).collect::<Vec<_>>();
+        assert_eq!(sizes(&chat), [0, 300, 300, 1000, 0]);
+        chat.is_group = true;
+        chat.messages[0].text = "**Nova:** one".into();
+        let nova = Bot { name: "Nova".into(), ..Bot::default() };
+        let read = history(&chat, &[], Some(&nova), Tz::UTC);
+        assert_eq!(read.iter().map(|m| m.steps.len()).collect::<Vec<_>>(), [1, 0, 0, 0, 0], "a group bot reads only its own tools");
+    }
+
+    #[test]
+    fn answering_again_after_an_unfinished_reply_carries_on_from_it() {
+        let mut chat = Chat { messages: vec![said("user", "Write it", 0), said("assistant", "First half\n\n*Cut off here.*", 0)], ..Chat::default() };
+        assert_eq!(history(&chat, &[], None, Tz::UTC).last().map(|m| (m.role.clone(), m.text.clone())), Some(("user".into(), CARRY_ON.into())));
+        chat.messages.pop();
+        assert_eq!(history(&chat, &[], None, Tz::UTC).last().unwrap().text, "Write it");
     }
 }
