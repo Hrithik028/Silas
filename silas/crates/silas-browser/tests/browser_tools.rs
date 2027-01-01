@@ -202,7 +202,12 @@ impl Browser {
             headless: true,
             extra_args: ["--no-sandbox", "--no-proxy-server", "--disable-gpu"].map(String::from).to_vec(),
         };
-        let driver = Arc::new(CdpDriver::launch(&exe, profile.path(), &options).await.expect("Chromium starts"));
+        let driver = match CdpDriver::launch(&exe, profile.path(), &options).await {
+            Ok(driver) => driver,
+            // The first Chrome start on a fresh GitHub runner can take longer than the launch timeout.
+            Err(_) => CdpDriver::launch(&exe, profile.path(), &options).await.expect("Chromium starts"),
+        };
+        let driver = Arc::new(driver);
         let vault_dir = tempfile::tempdir().unwrap();
         let vault = Arc::new(Vault::with_store(vault_dir.path(), TestStore::default()));
         vault.save("127.0.0.1", "me@example.test", PASSWORD, false).unwrap();

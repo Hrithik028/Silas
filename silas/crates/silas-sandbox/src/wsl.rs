@@ -404,12 +404,25 @@ case "$1" in
 esac
 "#;
 
+    /// Linux refuses to run a file that any process has open for writing (ETXTBSY), and a program that a parallel
+    /// test starts holds a copy of this test's open files for a moment.
+    #[cfg(unix)]
+    fn wait_until_it_runs(script: &Path) {
+        let empty = tempfile::tempdir().unwrap();
+        let copy = empty.path().join("script");
+        std::fs::hard_link(script, &copy).unwrap();
+        while std::process::Command::new(&copy).output().is_err_and(|error| error.kind() == std::io::ErrorKind::ExecutableFileBusy) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     #[cfg(unix)]
     fn fake(dir: &Path) -> Wsl {
         use std::os::unix::fs::PermissionsExt;
         for (name, body) in [("wsl", FAKE), ("powershell", "#!/bin/sh\nhere=$(dirname \"$0\")\necho powershell >> \"$here/log\"\n[ ! -e \"$here/installs\" ] || rm \"$here/missing\"\n")] {
             std::fs::write(dir.join(name), body).unwrap();
             std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+            wait_until_it_runs(&dir.join(name));
         }
         std::fs::create_dir_all(dir.join("sandbox")).unwrap();
         std::fs::write(dir.join("sandbox/image.tar.gz"), "abc").unwrap();
