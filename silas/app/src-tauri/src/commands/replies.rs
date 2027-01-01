@@ -41,8 +41,8 @@ const DROPPED_AT_ONCE: usize = 20;
 const SHORTENED_REPLIES: usize = 2;
 const SHORTENED_BYTES: usize = 300;
 const CARRY_ON: &str = "[This is from Silas, not from the person: your reply above ended before you had finished. Carry on from where it stopped, without repeating it.]";
-const CUT_OFF: &str = "*Cut off here.*";
-const STOPPED: &str = "*Stopped here.*";
+pub(crate) const CUT_OFF: &str = "*Cut off here.*";
+pub(crate) const STOPPED: &str = "*Stopped here.*";
 const QUOTE_CHARS: usize = 400;
 const PREVIEW_BYTES: usize = 300;
 
@@ -58,13 +58,17 @@ fn app_answer(message: &Message) -> bool {
 }
 
 /// The recent conversation without the messages still waiting to be read: the person's messages
-/// with their time, and the newest replies with what their tools returned.
-fn history(chat: &Chat, waiting: &[String], zone: Tz) -> Vec<Message> {
+/// with their time, and the newest replies with what their tools returned, in a group only `me`'s own.
+fn history(chat: &Chat, waiting: &[String], me: Option<&Bot>, zone: Tz) -> Vec<Message> {
     let read: Vec<&Message> = chat.messages.iter().filter(|m| (conversation(m) || app_answer(m)) && !waiting.contains(&m.id)).collect();
     let dropped = read.len().saturating_sub(HISTORY).div_ceil(DROPPED_AT_ONCE) * DROPPED_AT_ONCE;
     let mut recent: Vec<Message> = read[dropped..].iter().map(|m| shown(m, zone)).collect();
+    if chat.is_group {
+        let own = me.map(|bot| speaker_prefix(&bot.name));
+        recent.iter_mut().filter(|m| !own.as_ref().is_some_and(|own| m.text.starts_with(own))).for_each(|m| m.steps.clear());
+    }
     for (newer, message) in recent.iter_mut().rev().filter(|m| !m.steps.is_empty()).enumerate() {
-        if chat.is_group || newer > SHORTENED_REPLIES {
+        if newer > SHORTENED_REPLIES {
             message.steps.clear();
         } else if newer > 0 {
             message.steps.iter_mut().for_each(shorten);
@@ -396,7 +400,7 @@ pub(crate) fn turn(state: &AppState, bot: &Bot, chat: &Chat, openai_default: &st
         request: AgentRequest {
             connection: bot.connection.clone(),
             instructions,
-            history: history(chat, &state.replies.waiting_ids(&chat.id), zone),
+            history: history(chat, &state.replies.waiting_ids(&chat.id), Some(bot), zone),
             session_key: state.session_key(bot.connection.provider),
             openai_default_model: openai_default.to_owned(),
             autonomy: bot.autonomy,
@@ -432,7 +436,7 @@ pub(crate) async fn run_turn(app: &AppHandle, state: &Arc<AppState>, turn: Turn)
     let Turn { bot, chat_id, own_chat, asked, mut request } = turn;
     request.instructions = with_note(&request.instructions, &state.tool_lessons.note(&bot.id));
     if !asked {
-        state.replies.follow(&chat_id, &bot.id, own_chat);
+        state.replies.follow(&chat_id, &bot.id, true);
         let _ = app.emit("reply:delta", ReplyDelta { chat_id: &chat_id, bot_id: &bot.id, text: "" });
     }
     let apps = if asked { None } else { crate::apps::for_turn(app, state, &bot) };
@@ -832,13 +836,13 @@ mod tests {
         for i in 0..70 {
             chat.messages.push(said(if i % 2 == 0 { "user" } else { "assistant" }, &format!("m{i}"), 0));
         }
-        let kept = history(&chat, &["none".into()], Tz::UTC);
+        let kept = history(&chat, &["none".into()], None, Tz::UTC);
         assert_eq!(kept.first().unwrap().text, "m19", "older ones go {DROPPED_AT_ONCE} at a time");
         assert_eq!(kept[kept.len() - 2].text, "m69");
         let mut note = said("app", "Opened the lead", 0);
         note.kind = "note".into();
         chat.messages.push(note);
-        assert_eq!(history(&chat, &[], Tz::UTC).len(), kept.len(), "a room's rows are not conversation");
+        assert_eq!(history(&chat, &[], None, Tz::UTC).len(), kept.len(), "a room's rows are not conversation");
     }
 
     fn said(role: &str, text: &str, at: i64) -> Message {
@@ -854,7 +858,7 @@ mod tests {
     fn a_bot_reads_when_the_person_wrote_and_what_silas_showed() {
         let messages = vec![said("user", "Scan my jobs", 1_798_808_492_000), said("app", "3 new jobs", 0), said("user", "Open the first", 1_798_812_092_000)];
         let chat = Chat { messages, ..Chat::default() };
-        let read = history(&chat, &[], Tz::Australia__Sydney);
+        let read = history(&chat, &[], None, Tz::Australia__Sydney);
         assert_eq!(read[0].text, "[Sat 2 Jan 2027, 00:01]\nScan my jobs");
         assert_eq!((read[1].role.as_str(), read[1].text.ends_with("\n3 new jobs")), ("assistant", true));
         assert_eq!(read[2].text, "[Sat 2 Jan 2027, 01:01]\nOpen the first");
@@ -864,17 +868,20 @@ mod tests {
     fn only_the_newest_replies_show_what_their_tools_returned() {
         let messages = vec![did("one"), did("two"), did("three"), did("four"), said("user", "And?", 0)];
         let mut chat = Chat { messages, ..Chat::default() };
-        let sizes = |chat: &Chat| history(chat, &[], Tz::UTC).iter().map(|m| m.steps.first().map_or(0, |s| s.output.len())).collect::<Vec<_>>();
+        let sizes = |chat: &Chat| history(chat, &[], None, Tz::UTC).iter().map(|m| m.steps.first().map_or(0, |s| s.output.len())).collect::<Vec<_>>();
         assert_eq!(sizes(&chat), [0, 300, 300, 1000, 0]);
         chat.is_group = true;
-        assert_eq!(sizes(&chat), [0; 5], "another bot's tools are not this one's");
+        chat.messages[0].text = "**Nova:** one".into();
+        let nova = Bot { name: "Nova".into(), ..Bot::default() };
+        let read = history(&chat, &[], Some(&nova), Tz::UTC);
+        assert_eq!(read.iter().map(|m| m.steps.len()).collect::<Vec<_>>(), [1, 0, 0, 0, 0], "a group bot reads only its own tools");
     }
 
     #[test]
     fn answering_again_after_an_unfinished_reply_carries_on_from_it() {
         let mut chat = Chat { messages: vec![said("user", "Write it", 0), said("assistant", "First half\n\n*Cut off here.*", 0)], ..Chat::default() };
-        assert_eq!(history(&chat, &[], Tz::UTC).last().map(|m| (m.role.clone(), m.text.clone())), Some(("user".into(), CARRY_ON.into())));
+        assert_eq!(history(&chat, &[], None, Tz::UTC).last().map(|m| (m.role.clone(), m.text.clone())), Some(("user".into(), CARRY_ON.into())));
         chat.messages.pop();
-        assert_eq!(history(&chat, &[], Tz::UTC).last().unwrap().text, "Write it");
+        assert_eq!(history(&chat, &[], None, Tz::UTC).last().unwrap().text, "Write it");
     }
 }

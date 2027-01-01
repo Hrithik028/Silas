@@ -289,7 +289,7 @@ pub fn room_prompt(members: &[Member], me: &str, lead: Option<&str>, tools: bool
     );
     if tools {
         text.push_str(&format!(
-            "\nWhen part of the work fits another member's role better, give it to them with {HANDOFF_TOOL}; to get an answer from a member before you go on, use {ASK_TOOL}. Hand off only when it helps: at most {HANDOFF_LIMIT} handoffs follow each message from the person. Never hand back work you were just given."
+            "\nWhen part of the work fits another member's role better, give it to them with {HANDOFF_TOOL}; to get an answer from a member before you go on, use {ASK_TOOL}. Hand off only when it helps: at most {HANDOFF_LIMIT} handoffs follow each message from the person. Writing another member's name, also with @, does not reach them; only these tools do. Never hand back work you were just given."
         ));
     }
     text

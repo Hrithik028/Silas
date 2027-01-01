@@ -455,7 +455,7 @@ app plugs in as tools, through built-in connectors or any MCP server.
 - The person's messages start with when they were sent, which also tells the bot the date. What Silas itself answered, such
   as a job scan, is sent as an assistant message that says so, because it can hold text from outside.
 - `Message::steps` keeps a reply's newest 12 tool calls, shortened. The next request sends them back as tool calls: the
-  newest reply's as saved, the two before it shorter, older ones not at all. Groups and routine runs read none, and a run
+  newest reply's as saved, the two before it shorter, older ones not at all. In a group a bot reads only its own, routine runs read none, and a run
   that asks always (see email and webhook routines) saves none.
 - `running::Progress` follows a reply as it runs. Stop and a failure save what it had said and done, and Retry asks the bot
   to carry on from there.

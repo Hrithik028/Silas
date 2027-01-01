@@ -6,7 +6,7 @@ use silas_core::model::{Autonomy, Bot, Message};
 use tauri::{AppHandle, Emitter, State};
 
 use crate::approval::AppApprover;
-use crate::commands::replies::{begin, check_tools, emit_done, emit_error, keep_cut_off, quoted, run_turn, save_or_resend, stop_reply, take_staged, turn, view, Work};
+use crate::commands::replies::{begin, check_tools, emit_done, emit_error, keep_cut_off, quoted, run_turn, save_or_resend, stop_reply, take_staged, turn, view, Work, CUT_OFF, STOPPED};
 use crate::dto::{speaker_prefix, MessageView, ReplyDone};
 use crate::host::AppToolHost;
 use crate::rooms::{self, Chain, Member, Notify, RoomSettings, RoomStatus, Step, StepOutcome};
@@ -49,13 +49,36 @@ fn require_members(members: &[Bot]) -> Res<()> {
     Ok(())
 }
 
+/// The bots of `named` without a finished reply to the message yet; all of them when every one has answered.
+fn still_to_answer(named: Vec<String>, members: &[Bot], messages: &[Message], message_id: &str) -> Vec<String> {
+    let after = messages.iter().skip_while(|m| m.id != message_id).skip(1).take_while(|m| m.role != "user");
+    let finished: Vec<&Message> = after.filter(|m| m.role == "assistant" && !m.text.ends_with(CUT_OFF) && !m.text.ends_with(STOPPED)).collect();
+    let answered = |id: &String| members.iter().any(|b| &b.id == id && finished.iter().any(|m| m.text.starts_with(&speaker_prefix(&b.name))));
+    let left: Vec<String> = named.iter().filter(|id| !answered(id)).cloned().collect();
+    if left.is_empty() { named } else { left }
+}
+
+/// The reply without the name a bot put in front of it itself, as it sees on the earlier replies.
+fn without_own_name<'a>(text: &'a str, name: &str) -> &'a str {
+    let mut text = text.trim_start();
+    for label in [speaker_prefix(name).trim_end().to_owned(), format!("{name}:")] {
+        text = text.strip_prefix(&label).map_or(text, str::trim_start);
+    }
+    text
+}
+
 /// The room's answer to one message: the bots it addresses, then the handoffs they make.
 pub(crate) fn room_work(app: &AppHandle, state: &Arc<AppState>, chat_id: &str, message: &Message) -> Res<Work> {
     let members = members_of(state, chat_id)?;
     require_members(&members)?;
     let settings = state.rooms.settings(chat_id);
     let room: Vec<Member> = members.iter().map(Member::from).collect();
-    let first = rooms::addressed(&message.text, message.reply_to.as_ref().and_then(|quote| quote.bot_id.as_deref()), &room, settings.lead_bot_id.as_deref());
+    let named = rooms::addressed(&message.text, message.reply_to.as_ref().and_then(|quote| quote.bot_id.as_deref()), &room, settings.lead_bot_id.as_deref());
+    let first = {
+        let ws = state.ws();
+        let messages = ws.chats.iter().find(|c| c.id == chat_id).map(|c| c.messages.as_slice()).unwrap_or_default();
+        still_to_answer(named, &members, messages, &message.id)
+    };
     let chain = Chain::new(room, &first);
     let worker = state.clone();
     let app = app.clone();
@@ -120,7 +143,7 @@ async fn run_step(
     };
     let answered = match reply {
         Ok(reply) if !reply.text.trim().is_empty() || !reply.files.is_empty() => {
-            let stored = format!("{}{}", speaker_prefix(&bot.name), reply.text.trim_start());
+            let stored = format!("{}{}", speaker_prefix(&bot.name), without_own_name(&reply.text, &bot.name));
             match state.append(chat_id, Message { attachments: reply.files, check: reply.check, steps: reply.steps, ..new_message("assistant", stored) }) {
                 Ok(saved) => {
                     let message = Some(view(state, chat_id, &saved));
@@ -246,4 +269,31 @@ pub async fn room_stop(app: AppHandle, shared: State<'_, Shared>, chat_id: Strin
     message.kind = rooms::NOTE_KIND.to_owned();
     let saved = state.append(&chat_id, message).map_err(text)?;
     Ok(Some(view(&state, &chat_id, &saved)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bot_that_signs_its_reply_is_not_named_twice() {
+        assert_eq!(without_own_name("**Nova:** Hello", "Nova"), "Hello");
+        assert_eq!(without_own_name(" Nova: Hello", "Nova"), "Hello");
+        assert_eq!(without_own_name("Novak: 3 jobs", "Nova"), "Novak: 3 jobs");
+    }
+
+    #[test]
+    fn retrying_asks_only_the_bots_that_did_not_finish() {
+        let bot = |name: &str| Bot { id: name.to_lowercase(), name: name.into(), ..Bot::default() };
+        let members = [bot("Nova"), bot("Iris")];
+        let both = || vec!["nova".to_owned(), "iris".to_owned()];
+        let asked = new_message("user", "@everyone go".into());
+        let mut messages = vec![asked.clone()];
+        assert_eq!(still_to_answer(both(), &members, &messages, &asked.id), both());
+        messages.push(new_message("assistant", "**Nova:** Done".into()));
+        messages.push(new_message("assistant", format!("**Iris:** Half\n\n{CUT_OFF}")));
+        assert_eq!(still_to_answer(both(), &members, &messages, &asked.id), ["iris"]);
+        messages.push(new_message("assistant", "**Iris:** Done".into()));
+        assert_eq!(still_to_answer(both(), &members, &messages, &asked.id), both());
+    }
 }
