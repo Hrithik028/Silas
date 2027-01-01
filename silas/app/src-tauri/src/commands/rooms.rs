@@ -139,7 +139,7 @@ async fn run_step(
         let note = std::mem::take(&mut current.limit_reached).then(|| {
             format!("The room reached its limit of {} handoffs for this message. Send another message to continue.", rooms::HANDOFF_LIMIT)
         });
-        (current.has_next() || matches!(step, Step::Task { pass: rooms::Pass::Ask, .. }), rows, note)
+        (current.has_next() || step.owes().is_some(), rows, note)
     };
     let answered = match reply {
         Ok(reply) if !reply.text.trim().is_empty() || !reply.files.is_empty() => {

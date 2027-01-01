@@ -122,14 +122,23 @@ pub enum Step {
     Reply { bot: String },
     /// Another member passed this bot a task or a question.
     Task { bot: String, from: String, task: String, pass: Pass },
-    /// The member this bot asked has answered in the room.
-    Answer { bot: String, from: String, answered: bool },
+    /// Every member this bot asked in one turn has had its turn to answer. `owes` still waits for this bot's own answer.
+    Answer { bot: String, heard: Vec<String>, silent: Vec<String>, owes: Option<String> },
 }
 
 impl Step {
     pub fn bot(&self) -> &str {
         match self {
             Step::Reply { bot } | Step::Task { bot, .. } | Step::Answer { bot, .. } => bot,
+        }
+    }
+
+    /// The member that waits for what this turn says.
+    pub fn owes(&self) -> Option<&str> {
+        match self {
+            Step::Task { from, pass: Pass::Ask, .. } => Some(from),
+            Step::Answer { owes, .. } => owes.as_deref(),
+            _ => None,
         }
     }
 }
@@ -173,6 +182,17 @@ struct Passed {
     task: String,
 }
 
+/// The questions one bot asked in one turn.
+#[derive(Clone, Debug)]
+struct Questions {
+    asker: String,
+    /// Each member asked, and whether it answered once its turn is over.
+    asked: Vec<(String, Option<bool>)>,
+    owes: Option<String>,
+    /// The turn that asked them has ended.
+    closed: bool,
+}
+
 fn normalized(task: &str) -> String {
     task.split_whitespace().map(str::to_lowercase).collect::<Vec<_>>().join(" ")
 }
@@ -183,6 +203,7 @@ pub struct Chain {
     pub members: Vec<Member>,
     queue: VecDeque<Step>,
     passed: Vec<Passed>,
+    questions: Vec<Questions>,
     rows: Vec<Row>,
     pub limit_reached: bool,
 }
@@ -190,7 +211,7 @@ pub struct Chain {
 impl Chain {
     pub fn new(members: Vec<Member>, addressed: &[String]) -> Self {
         let queue = addressed.iter().map(|bot| Step::Reply { bot: bot.clone() }).collect();
-        Self { members, queue, passed: Vec::new(), rows: Vec::new(), limit_reached: false }
+        Self { members, queue, passed: Vec::new(), questions: Vec::new(), rows: Vec::new(), limit_reached: false }
     }
 
     pub fn next(&mut self) -> Option<Step> {
@@ -232,16 +253,39 @@ impl Chain {
             return Err(Refusal::Loop(target.name.clone()));
         }
         self.passed.push(Passed { from: from.to_owned(), to: target.id.clone(), task: task_key });
+        if pass == Pass::Ask {
+            match self.questions.iter_mut().find(|q| q.asker == from && !q.closed) {
+                Some(open) => open.asked.push((target.id.clone(), None)),
+                None => self.questions.push(Questions { asker: from.to_owned(), asked: vec![(target.id.clone(), None)], owes: None, closed: false }),
+            }
+        }
         self.rows.push(Row { from: from.to_owned(), to: target.id.clone(), text: task.trim().to_owned(), pass });
         self.queue.push_back(Step::Task { bot: target.id.clone(), from: from.to_owned(), task: task.trim().to_owned(), pass });
         Ok(target)
     }
 
-    /// The asker continues right after the member it asked has answered.
+    /// Ends a turn. An asker continues right after the last member it asked has answered, and a member
+    /// that asked others first has answered only once it has heard from them.
     pub fn answered(&mut self, step: &Step, answered: bool) {
-        if let Step::Task { bot, from, pass: Pass::Ask, .. } = step {
-            self.queue.push_front(Step::Answer { bot: from.clone(), from: bot.clone(), answered });
+        let bot = step.bot();
+        if let Some(asked) = self.questions.iter_mut().find(|q| q.asker == bot && !q.closed) {
+            asked.closed = true;
+            asked.owes = step.owes().map(str::to_owned);
+            return;
         }
+        let Some(asker) = step.owes() else { return };
+        let waiting = |q: &Questions| q.asker == asker && q.asked.iter().any(|(id, done)| id == bot && done.is_none());
+        let Some(at) = self.questions.iter().rposition(waiting) else { return };
+        if let Some((_, done)) = self.questions[at].asked.iter_mut().find(|(id, done)| id == bot && done.is_none()) {
+            *done = Some(answered);
+        }
+        if self.questions[at].asked.iter().any(|(_, done)| done.is_none()) {
+            return;
+        }
+        let Questions { asker, asked, owes, .. } = self.questions.remove(at);
+        let (heard, silent): (Vec<_>, Vec<_>) = asked.into_iter().partition(|(_, done)| *done == Some(true));
+        let ids = |list: Vec<(String, Option<bool>)>| list.into_iter().map(|(id, _)| id).collect();
+        self.queue.push_front(Step::Answer { bot: asker, heard: ids(heard), silent: ids(silent), owes });
     }
 
     pub fn take_rows(&mut self) -> Vec<Row> {
@@ -308,11 +352,20 @@ pub fn step_prompt(chain: &Chain, step: &Step, first: bool) -> Option<String> {
             chain.name(from),
             chain.name(from)
         )),
-        Step::Answer { from, answered: true, .. } => {
-            Some(format!("{} answered your question above. Continue your work and reply to the person.", chain.name(from)))
-        }
-        Step::Answer { from, answered: false, .. } => {
-            Some(format!("{} could not answer. Continue without their answer and reply to the person.", chain.name(from)))
+        Step::Answer { heard, silent, owes, .. } => {
+            let names = |ids: &[String]| ids.iter().map(|id| chain.name(id)).collect::<Vec<_>>().join(" and ");
+            let mut parts = Vec::new();
+            if !heard.is_empty() {
+                parts.push(format!("{} answered your question above.", names(heard)));
+            }
+            if !silent.is_empty() {
+                parts.push(format!("{} could not answer. Continue without that answer.", names(silent)));
+            }
+            parts.push(match owes {
+                Some(asker) => format!("Now answer {}'s question.", chain.name(asker)),
+                None => "Continue your work and reply to the person.".to_owned(),
+            });
+            Some(parts.join(" "))
         }
     }
 }
@@ -554,15 +607,55 @@ mod tests {
     #[test]
     fn askers_continue_right_after_the_answer() {
         let mut chain = Chain::new(room(), &["n".into()]);
-        chain.next();
+        let asker = chain.next().unwrap();
         chain.pass("n", "q", "Which headline?", Pass::Ask).unwrap();
         chain.pass("n", "e", "Book Thursday", Pass::Handoff).unwrap();
+        chain.answered(&asker, true);
         let ask = chain.next().unwrap();
         chain.answered(&ask, true);
-        assert_eq!(chain.next(), Some(Step::Answer { bot: "n".into(), from: "q".into(), answered: true }));
+        assert_eq!(chain.next(), Some(Step::Answer { bot: "n".into(), heard: vec!["q".into()], silent: Vec::new(), owes: None }));
         let handoff = chain.next().unwrap();
         chain.answered(&handoff, true);
         assert!(!chain.has_next(), "a handoff does not come back");
+    }
+
+    #[test]
+    fn an_asker_hears_every_answer_before_it_goes_on() {
+        let mut chain = Chain::new(room(), &["n".into()]);
+        let asker = chain.next().unwrap();
+        chain.pass("n", "q", "Which headline?", Pass::Ask).unwrap();
+        chain.pass("n", "e", "Which day?", Pass::Ask).unwrap();
+        chain.answered(&asker, true);
+        let first = chain.next().unwrap();
+        chain.answered(&first, true);
+        let second = chain.next().unwrap();
+        assert_eq!(second.bot(), "e");
+        chain.answered(&second, false);
+        let back = chain.next().unwrap();
+        assert_eq!(
+            step_prompt(&chain, &back, false).unwrap(),
+            "Quill answered your question above. Echo could not answer. Continue without that answer. Continue your work and reply to the person."
+        );
+        chain.answered(&back, true);
+        assert!(!chain.has_next());
+    }
+
+    #[test]
+    fn a_member_that_asks_first_answers_after_it_has_heard() {
+        let mut chain = Chain::new(room(), &["n".into()]);
+        let asker = chain.next().unwrap();
+        chain.pass("n", "q", "Is it ready?", Pass::Ask).unwrap();
+        chain.answered(&asker, true);
+        let asked = chain.next().unwrap();
+        chain.pass("q", "e", "Did you finish?", Pass::Ask).unwrap();
+        chain.answered(&asked, true);
+        let echo = chain.next().unwrap();
+        chain.answered(&echo, true);
+        let quill = chain.next().unwrap();
+        assert_eq!(step_prompt(&chain, &quill, false).unwrap(), "Echo answered your question above. Now answer Nova's question.");
+        chain.answered(&quill, true);
+        assert_eq!(chain.next(), Some(Step::Answer { bot: "n".into(), heard: vec!["q".into()], silent: Vec::new(), owes: None }));
+        assert!(!chain.has_next());
     }
 
     #[test]

@@ -26,17 +26,19 @@ function outline() {
             if (!shown(el)) continue;
             if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
                 flush();
-                let host = '';
-                try { host = new URL(el.src).host; } catch { /* about:blank or srcdoc */ }
+                let url = null;
+                try { url = new URL(el.src); } catch { /* about:blank or srcdoc */ }
                 const title = clean(el.title || el.name);
-                lines.push('[frame' + (title ? ' "' + clip(title, 60) + '"' : '') + (host ? ' from ' + host : '') + ': contents not shown]');
+                const roomy = el.clientWidth >= 200 && el.clientHeight >= 100 && /^https?:$/.test(url?.protocol) && url.href.length <= 600;
+                lines.push('[frame' + (title ? ' "' + clip(title, 60) + '"' : '') + (url?.host ? ' from ' + url.host : '') + ': contents not shown' +
+                    (roomy ? '; to read or use them, open ' + url.href : '') + ']');
                 continue;
             }
             const kind = kindOf(el);
             if (kind) {
                 flush();
                 lines.push(describe(el, kind));
-                if (!isField(el) && el.querySelector(INTERACTIVE)) walk(el);
+                if (!isField(el) && el.querySelector(INTERACTIVE)) walk(el, !!hiddenControl(el));
                 continue;
             }
             const block = !style.display.startsWith('inline');
@@ -63,7 +65,9 @@ function readable(el) {
     if (isPassword(el)) return '(password field)';
     if (el instanceof HTMLSelectElement) return [...el.selectedOptions].map(o => clean(o.text)).join(', ');
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return el.value;
-    return (el.innerText || el.textContent || '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    const inside = [el, ...everywhere('*', el)].filter(host => host.shadowRoot && shown(host))
+        .flatMap(host => [...host.shadowRoot.children]).map(child => child.innerText || '');
+    return [el.innerText || el.textContent || '', ...inside].join('\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 function find(query) {
@@ -71,7 +75,7 @@ function find(query) {
     if (!wanted) throw Error('Give some text to find.');
     const found = new Map();
     let total = 0;
-    for (const el of document.querySelectorAll(INTERACTIVE)) {
+    for (const el of everywhere(INTERACTIVE + ',label')) {
         const kind = kindOf(el);
         if (!kind || !shown(el)) continue;
         const value = isPassword(el) ? '' : (el.value ?? '');
@@ -80,11 +84,10 @@ function find(query) {
         total++;
         if (found.size < 20) found.set(el, describe(el, kind));
     }
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        if (!node.textContent.toLowerCase().includes(wanted)) continue;
-        const parent = node.parentElement;
-        if (!parent || SKIPPED.has(parent.tagName) || !shown(parent) || parent.closest(INTERACTIVE)) continue;
+    for (const parent of everywhere('*')) {
+        if (![...parent.childNodes].some(node => node.nodeType === Node.TEXT_NODE && node.textContent.toLowerCase().includes(wanted))) continue;
+        const label = parent.closest('label');
+        if (SKIPPED.has(parent.tagName) || !shown(parent) || parent.closest(INTERACTIVE) || (label && hiddenControl(label))) continue;
         if (found.has(parent)) continue;
         total++;
         if (found.size >= 20) continue;
@@ -107,7 +110,8 @@ function realClick(el) {
     const {x, y} = pointerAt(el);
     const base = {bubbles: true, cancelable: true, composed: true, view: window, clientX: x, clientY: y, screenX: x, screenY: y};
     const pointer = {...base, pointerId: 1, pointerType: 'mouse', isPrimary: true};
-    const covering = document.elementFromPoint(x, y);
+    let covering = document.elementFromPoint(x, y);
+    for (let inner; (inner = covering?.shadowRoot?.elementFromPoint(x, y)) && inner !== covering;) covering = inner;
     el.dispatchEvent(new PointerEvent('pointerover', pointer));
     el.dispatchEvent(new MouseEvent('mouseover', base));
     el.dispatchEvent(new PointerEvent('pointerdown', {...pointer, button: 0, buttons: 1}));
@@ -116,7 +120,7 @@ function realClick(el) {
     el.dispatchEvent(new PointerEvent('pointerup', {...pointer, button: 0, buttons: 0}));
     el.dispatchEvent(new MouseEvent('mouseup', {...base, button: 0, buttons: 0}));
     el.dispatchEvent(new MouseEvent('click', {...base, button: 0, buttons: 0, detail: 1}));
-    return covering && covering !== el && !el.contains(covering) && !covering.contains(el) ? describe(covering) : null;
+    return covering && !holds(el, covering) && !holds(covering, el) ? describe(covering) : null;
 }
 
 function click({ref, sensitive}) {
@@ -127,6 +131,7 @@ function click({ref, sensitive}) {
         if (reason) return {refused: reason, line};
     }
     if (el.disabled) throw Error(line + ' is disabled.');
+    if (kindOf(el) === 'file') throw Error(line + ' takes a file, and only the user can choose one. Ask them to take over the browser, add the file and hand it back.');
     const covered = realClick(el);
     return {line, covered};
 }
@@ -138,9 +143,14 @@ function setValue(el, value) {
     el.dispatchEvent(new Event('change', {bubbles: true}));
 }
 
+// Many pages still read these old codes instead of the key's name.
+const KEY_CODES = {Backspace: 8, Tab: 9, Enter: 13, Shift: 16, Escape: 27, ' ': 32, PageUp: 33, PageDown: 34, End: 35, Home: 36,
+    ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Delete: 46};
+
 function keyEvent(el, type, key, modifiers = {}) {
     const code = key.length === 1 ? (/[a-z]/i.test(key) ? 'Key' + key.toUpperCase() : /\d/.test(key) ? 'Digit' + key : key === ' ' ? 'Space' : '') : key;
-    return el.dispatchEvent(new KeyboardEvent(type, {key, code, bubbles: true, cancelable: true, composed: true, ...modifiers}));
+    const keyCode = KEY_CODES[key] || (/^[a-z0-9]$/i.test(key) ? key.toUpperCase().charCodeAt(0) : 0);
+    return el.dispatchEvent(new KeyboardEvent(type, {key, code, keyCode, which: keyCode, bubbles: true, cancelable: true, composed: true, ...modifiers}));
 }
 
 function submitWithEnter(el) {
@@ -155,7 +165,28 @@ function submitWithEnter(el) {
     keyEvent(el, 'keyup', 'Enter');
 }
 
-function typeInto({ref, text, submit}) {
+// Replaces an editor's text the way typing does: editors such as Lexical, ProseMirror or Draft keep their own copy
+// of the text and undo changes made straight to the page.
+async function typeInEditor(el, text) {
+    getSelection().selectAllChildren(el);
+    await new Promise(done => setTimeout(done, 50));
+    const typed = new InputEvent('beforeinput', {bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: text});
+    if (!el.dispatchEvent(typed)) return;
+    // React editors such as Draft.js read the selection on a key event, and break when the page changes under them.
+    keyEvent(el, 'keyup', 'Shift');
+    if (text) {
+        const clipboardData = new DataTransfer();
+        clipboardData.setData('text/plain', text);
+        if (!el.dispatchEvent(new ClipboardEvent('paste', {bubbles: true, cancelable: true, composed: true, clipboardData}))) return;
+    } else if (!keyEvent(el, 'keydown', 'Backspace')) {
+        return;
+    }
+    if (text ? document.execCommand('insertText', false, text) : document.execCommand('delete')) return;
+    el.textContent = text;
+    el.dispatchEvent(new InputEvent('input', {bubbles: true, composed: true, inputType: 'insertText', data: text}));
+}
+
+async function typeInto({ref, text, submit}) {
     const el = elementFor(ref);
     const line = describe(el);
     const textField = (el instanceof HTMLInputElement && ['textbox', 'searchbox', 'password', 'date', 'datetime-local', 'month', 'week', 'time', 'range', 'color'].includes(kindOf(el))) ||
@@ -172,8 +203,7 @@ function typeInto({ref, text, submit}) {
     if (textField) {
         setValue(el, String(text));
     } else {
-        el.textContent = String(text);
-        el.dispatchEvent(new InputEvent('input', {bubbles: true, composed: true, inputType: 'insertText', data: String(text)}));
+        await typeInEditor(el, String(text));
     }
     if (submit) submitWithEnter(el);
     return {line: el.isConnected ? describe(el) : line};
@@ -219,7 +249,8 @@ function press({key}) {
     }
     const name = KEYS[named.toLowerCase()] || (named.length === 1 ? named : null);
     if (!name) throw Error('Unknown key "' + key + '". Use Enter, Tab, Escape, Space, Backspace, arrows, PageUp, PageDown, Home, End or one character.');
-    const el = document.activeElement && document.activeElement !== document.documentElement ? document.activeElement : document.body;
+    const active = focusedElement();
+    const el = active && active !== document.documentElement ? active : document.body;
     const plain = !modifiers.ctrlKey && !modifiers.altKey && !modifiers.metaKey;
     if (name === 'Enter' && plain) {
         const form = el.form || el.closest?.('form');
@@ -258,8 +289,8 @@ function press({key}) {
             if (name === 'End') scrollTo(0, document.documentElement.scrollHeight);
         }
     }
-    keyEvent(document.activeElement || el, 'keyup', name, modifiers);
-    const now = document.activeElement;
+    const now = focusedElement();
+    keyEvent(now || el, 'keyup', name, modifiers);
     return {focused: now && now !== document.body ? describe(now) : null};
 }
 
@@ -388,9 +419,15 @@ function attention() {
     return null;
 }
 
+// Whether a page that its scripts fill in has little to show yet.
+function stillFilling() {
+    return document.scripts.length > 0 && performance.now() < 3000 && readable(document.body || document.documentElement).length < 200;
+}
+
 const TOOLS = {
+    filling: () => ({filling: stillFilling()}),
     snapshot: () => ({lines: outline()}),
-    read: ({ref}) => ({text: readable(ref ? elementFor(ref) : document.body || document.documentElement).slice(0, 100000)}),
+    read: ({ref}) => ({text: readable(ref ? elementFor(ref) : document.body || document.documentElement).slice(0, 400000)}),
     find: ({text}) => find(text),
     click,
     type: typeInto,
@@ -406,13 +443,16 @@ const TOOLS = {
 };
 
 function silasTool(name, args) {
-    let reply;
+    const answer = reply => {
+        let flagged = null;
+        try { flagged = attention(); } catch { /* a page without a body */ }
+        return {...reply, page: pageState(), attention: flagged};
+    };
+    const failed = error => answer({error: String(error?.message || error)});
     try {
-        reply = TOOLS[name](args || {});
+        const reply = TOOLS[name](args || {});
+        return typeof reply?.then === 'function' ? reply.then(answer).catch(failed) : answer(reply);
     } catch (error) {
-        reply = {error: String(error?.message || error)};
+        return failed(error);
     }
-    let flagged = null;
-    try { flagged = attention(); } catch { /* a page without a body */ }
-    return {...reply, page: pageState(), attention: flagged};
 }

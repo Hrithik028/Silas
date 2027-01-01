@@ -180,9 +180,9 @@ The job-application flow is built on top. The external Chrome session stays as a
 - `agent::BrowserTools::new(driver: Arc<dyn PageDriver>, control: Arc<Control>, vault_dir: PathBuf)`
   with `specs() -> Vec<silas_ai::ToolSpec>` and `call(&ToolCall) -> Result<String>`
   (silas-browser may depend on silas-ai for the tool types). Tools:
-  Safe: `browser_open {url}` (http/https only), `browser_snapshot` (title, URL and a compact text
+  Safe: `browser_open {url}` (http/https only), `browser_snapshot {part?}` (title, URL and a compact text
   outline of the visible page with interactive elements numbered `[e12]`; bounded to 12 KiB),
-  `browser_read {ref?}` (readable text of the page or one element), `browser_find {text}`,
+  `browser_read {ref?, part?}` (readable text of the page or one element), `browser_find {text}`,
   `browser_click {ref}`, `browser_type {ref, text, submit?}`, `browser_select {ref, value}`,
   `browser_press {key}`, `browser_scroll {direction, ref?}`, `browser_back`, `browser_wait {ms<=10000}`.
   Risky: `browser_click_sensitive {ref}` (the only way to press an element whose label or form looks
@@ -300,6 +300,7 @@ app plugs in as tools, through built-in connectors or any MCP server.
   (an @mention, else the room's lead bot, else the first member) -> handoffs run the target bot's turn with the
   task, results flow back to the room, with a 6-handoff limit per user message and loop detection.
   Approval cards still come to the user. "Stop room" halts the chain.
+  A bot that asks several members in one turn goes on once all of them have had their turn.
 - Room settings: lead bot, members, "bots may hand off without asking" toggle. @mention autocomplete in the
   group composer. Handoffs render as compact "Nova → Quill: …" rows.
 

@@ -87,7 +87,7 @@ async fn tools_dispatch_to_page_scripts_and_report_the_page() {
     assert_eq!(clicked, "Clicked [e1] button \"Continue shopping\".");
     let found = tools.call(&call("browser_find", json!({"text": "shop"}))).await.unwrap();
     assert!(found.ends_with("[2 more matches not shown.]"));
-    assert_eq!(driver.log()[1], r#"click {"ref":"e1","sensitive":false}"#);
+    assert!(driver.log().contains(&r#"click {"ref":"e1","sensitive":false}"#.to_owned()));
     assert!(tools.call(&call("browser_fly", json!({}))).await.is_err());
     assert_eq!(specs().iter().filter(|s| s.risk == Risk::Risky).map(|s| s.name.as_str()).collect::<Vec<_>>(), ["browser_click_sensitive", "browser_sign_in", "browser_sign_up"]);
 }
@@ -215,10 +215,10 @@ async fn snapshots_and_outputs_are_bounded() {
     });
     let (tools, _) = tools(driver);
     let snapshot = tools.call(&call("browser_snapshot", json!({}))).await.unwrap();
-    assert!(snapshot.len() <= SNAPSHOT_LIMIT && snapshot.ends_with(CAPTCHA_NOTE));
-    assert!(snapshot.contains("[More of the page is not shown."));
+    assert!(snapshot.len() <= OUTPUT_LIMIT && snapshot.ends_with(CAPTCHA_NOTE));
+    assert!(snapshot.contains("[Part 1 of "));
     let read = tools.call(&call("browser_read", json!({"ref": "e2"}))).await.unwrap();
-    assert!(read.len() <= READ_LIMIT);
+    assert!(read.len() <= OUTPUT_LIMIT && read.contains("[Part 1 of 4."));
 }
 
 fn code_page(name: &str, args: &Value) -> Value {
