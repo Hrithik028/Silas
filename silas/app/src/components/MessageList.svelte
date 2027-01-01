@@ -395,7 +395,7 @@
         <Icon name="x" size={14} stroke={2.4} />
         <span class="selectable">{error}</span>
         <span class="grow"></span>
-        {#if app.failed[chat.id]}
+        {#if app.failed[chat.id] && chat.messages.some((m) => m.role === "user")}
           <button class="btn small" onclick={onRetry}>Retry reply</button>
         {/if}
         <button class="btn small ghost" onclick={() => { delete app.errors[chat.id]; delete app.failed[chat.id]; }}>

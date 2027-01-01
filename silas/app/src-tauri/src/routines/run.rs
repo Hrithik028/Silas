@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use chrono::DateTime;
-use silas_ai::agent::{self, AgentEvent, AgentRequest};
+use silas_ai::agent::{self, AgentRequest};
 use silas_ai::{subscription, ConnectedTask, Retryable, ToolHost};
-use silas_core::model::{Attachment, Bot, Chat, Check, Message, Routine};
+use silas_core::model::{Attachment, Bot, Chat, Check, Message, Routine, Step};
 use silas_core::routines::{local_timezone, RoutineRun, RunStatus, Tz};
 use silas_core::triggers::Event;
 use silas_core::Store;
@@ -18,8 +18,8 @@ use super::blocked::RoutineHost;
 use crate::sign_in::SignIns;
 use super::outside::{self, CarefulHost};
 use super::view::{detail, run_view};
-use crate::commands::replies::{answer_waiting, offer, picked_up, skills_for};
-use crate::dto::{message_view, ReplyDelta, ReplyDone, ReplyError, ToolEvent};
+use crate::commands::replies::{answer_waiting, conversation, emit_event, keep_cut_off, offer, skills_for};
+use crate::dto::{message_view, ReplyDelta, ReplyDone, ReplyError};
 use crate::host::{AppToolHost, ApplicationBrowser};
 use crate::pages::PageTools;
 use crate::prompt::system_prompt;
@@ -195,6 +195,7 @@ struct Turned {
     made: Vec<Attachment>,
     check: Option<Check>,
     connected_task: Option<ConnectedTask>,
+    steps: Vec<Step>,
     /// Why the task isn't done although the bot replied.
     unfinished: Option<String>,
 }
@@ -212,15 +213,15 @@ struct RunGuard {
 impl RunGuard {
     fn complete(&mut self, bot_id: &str, result: Result<Turned>) {
         self.done = true;
-        let (result, made, check, connected_task, unfinished) = match result {
-            Ok(turned) => (Ok(turned.text), turned.made, turned.check, turned.connected_task, turned.unfinished),
-            Err(error) => (Err(error), Vec::new(), None, None, None),
+        let (result, made, check, connected_task, steps, unfinished) = match result {
+            Ok(turned) => (Ok(turned.text), turned.made, turned.check, turned.connected_task, turned.steps, turned.unfinished),
+            Err(error) => (Err(error), Vec::new(), None, None, Vec::new(), None),
         };
         let (app, state, chat_id) = (&self.app, &self.state, self.chat_id.as_str());
         let actions = offer(state, chat_id, Vec::new(), connected_task);
         let mut message_id = None;
         match &result {
-            Ok(text) if !text.trim().is_empty() || !made.is_empty() => match state.append(chat_id, Message { attachments: made, check, ..new_message("assistant", text.clone()) }) {
+            Ok(text) if !text.trim().is_empty() || !made.is_empty() => match state.append(chat_id, Message { attachments: made, check, steps, ..new_message("assistant", text.clone()) }) {
                 Ok(saved) => {
                     message_id = Some(saved.id.clone());
                     let message = Some(message_view(&saved, &[]));
@@ -234,6 +235,7 @@ impl RunGuard {
                 let _ = app.emit("reply:done", ReplyDone { chat_id: chat_id.to_owned(), bot_id: Some(bot_id.to_owned()), message: None, actions, more: false });
             }
             Err(error) => {
+                keep_cut_off(app, state, chat_id);
                 let _ = app.emit("reply:error", ReplyError { chat_id: chat_id.to_owned(), error: format!("The routine “{}” failed: {error:#}", self.routine.name) });
             }
         }
@@ -276,12 +278,6 @@ impl Drop for RunGuard {
     }
 }
 
-fn conversation(message: &Message) -> bool {
-    matches!(message.role.as_str(), "user" | "assistant" | "bot")
-        && matches!(message.kind.as_str(), "" | "text" | "options")
-        && !message.text.trim().is_empty()
-}
-
 /// What a run reads of its chat: the last few replies, each under a line that dates its run, and what the person wrote.
 fn earlier(messages: &[Message], zone: Tz) -> Vec<Message> {
     let mut kept: Vec<Message> = Vec::new();
@@ -300,7 +296,7 @@ fn earlier(messages: &[Message], zone: Tz) -> Vec<Message> {
             replies += usize::from(reply);
             if !reply || replies <= EARLIER_REPLIES {
                 undated = reply;
-                kept.push(message.clone());
+                kept.push(Message { steps: Vec::new(), ..message.clone() });
             }
         }
     }
@@ -330,24 +326,6 @@ fn history(state: &AppState, chat_id: &str, routine: &Routine, events: &[Event])
     messages
 }
 
-fn emit_event(app: &AppHandle, state: &AppState, chat_id: &str, bot_id: &str, event: AgentEvent) {
-    let tool = match event {
-        AgentEvent::PickedUp { said, messages } => return picked_up(app, state, chat_id, said, &messages),
-        AgentEvent::Delta(text) => {
-            let _ = app.emit("reply:delta", ReplyDelta { chat_id, bot_id, text: &text });
-            return;
-        }
-        AgentEvent::ToolStarted { id, name, arguments } => {
-            ToolEvent { chat_id, bot_id, id, name, phase: "started", ok: None, preview: None, arguments: Some(arguments) }
-        }
-        AgentEvent::ToolFinished { id, name, ok, output_preview } => {
-            ToolEvent { chat_id, bot_id, id, name, phase: "finished", ok: Some(ok), preview: Some(output_preview), arguments: None }
-        }
-        AgentEvent::Declined { id, name } => ToolEvent { chat_id, bot_id, id, name, phase: "declined", ok: None, preview: None, arguments: None },
-    };
-    let _ = app.emit("agent:tool", tool);
-}
-
 async fn turn(app: &AppHandle, state: &Arc<AppState>, routine: &Routine, bot: &Bot, chat_id: &str, run_id: &str, started_by: &Started) -> Result<Turned> {
     let events = started_by.events();
     let title = if events.is_empty() { format!("{RUN_HEADER}{}", routine.name) } else { format!("{RUN_HEADER}{} · {}", routine.name, outside::started_by(events)) };
@@ -365,6 +343,8 @@ async fn turn(app: &AppHandle, state: &Arc<AppState>, routine: &Routine, bot: &B
     let session_key = state.session_key(bot.connection.provider);
 
     let asks_always = outside::asks_always(routine, events);
+    // Security invariant: what outside text made the tools return must not reach the bot's later replies as its own steps.
+    state.replies.follow(chat_id, &bot.id, !asks_always);
     let apps = if asks_always { None } else { crate::apps::for_turn(app, state, bot) };
     let browser = state.embedded.get(app, &state.data_dir, &state.store, &bot.id);
     let approver = {
@@ -430,7 +410,8 @@ async fn turn(app: &AppHandle, state: &Arc<AppState>, routine: &Routine, bot: &B
         state.tool_lessons.learn(&bot.id, &outcome.steps);
     }
     let unfinished = tools.needs().map(|needs| format!("Needs you: {needs}")).or_else(|| outcome.hit_step_limit.then(|| OUT_OF_STEPS.to_owned()));
-    Ok(Turned { text: outcome.text, made: host.take_made(), check: outcome.check, connected_task: outcome.connected_task, unfinished })
+    let steps = state.replies.take_steps(chat_id);
+    Ok(Turned { text: outcome.text, steps, made: host.take_made(), check: outcome.check, connected_task: outcome.connected_task, unfinished })
 }
 
 #[cfg(test)]

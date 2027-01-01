@@ -324,6 +324,7 @@ fn visible_message(row: &StoredMessage) -> Option<Message> {
         attachments: Vec::new(),
         reply_to: None,
         check: None,
+        steps: Vec::new(),
     })
 }
 

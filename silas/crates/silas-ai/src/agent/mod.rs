@@ -5,9 +5,9 @@ mod wire;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
-use anyhow::{bail, Result};
+use anyhow::{bail, ensure, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use silas_core::model::{Autonomy, BotConnection, Check, Message, Provider};
@@ -16,6 +16,7 @@ use crate::{
     engine::{self, ReplyRequest},
     images::Image,
     ollama,
+    retry::Retryable,
     provider::{self, connector_request, ConnectedTask, BROWSER_NOTE, DEVICE_NOTE},
     subscription,
     tools::{needs_approval, Approver, Risk, ToolCall, ToolHost, ToolOutput, ToolSpec},
@@ -29,7 +30,14 @@ pub const MAX_TOOL_OUTPUT_BYTES: usize = 16 * 1024;
 pub const DECLINED_OUTPUT: &str = "The user declined this step.";
 pub const INTERRUPTED_OUTPUT: &str = "Not run: the user sent a new message first. Read it, then decide what to do next.";
 const MAX_CALLS_PER_STEP: usize = 16;
-const PREVIEW_BYTES: usize = 300;
+/// Waits before a model request that broke down is sent again within the same reply.
+const TRY_AGAIN_AFTER: [Duration; 3] = [Duration::from_millis(SECOND), Duration::from_millis(4 * SECOND), Duration::from_millis(12 * SECOND)];
+const SECOND: u64 = if cfg!(test) { 1 } else { 1000 };
+/// A provider that asks for a longer wait than this gets no second request in the same reply.
+const LONGEST_WAIT: Duration = Duration::from_secs(30);
+/// How often one answer may go on after the provider cut it off at its length limit.
+const MAX_CONTINUED: usize = 4;
+const GO_ON: &str = "[This is from Silas, not from the person.] Your answer reached the length limit. Go on exactly where it stopped, without repeating anything or mentioning this.";
 /// Tool results whose pictures the model still sees; older ones are dropped.
 const KEPT_PICTURES: usize = 2;
 const CLIPPED_NOTE: &str = "\n[Output clipped at 16 KiB.]";
@@ -95,7 +103,7 @@ impl Inbox for NoInbox {
 pub enum AgentEvent {
     Delta(String),
     ToolStarted { id: String, name: String, arguments: Value },
-    ToolFinished { id: String, name: String, ok: bool, output_preview: String },
+    ToolFinished { id: String, name: String, ok: bool, output: String },
     Declined { id: String, name: String },
     /// The model reads these messages next. `said` is the bot's text since the turn began or the
     /// previous `PickedUp`; it may be empty.
@@ -355,21 +363,31 @@ async fn drive<F: FnMut(AgentEvent) + Send>(
     let max_steps = policy.max_steps;
     let mut calls = Calls::new(policy, host, approver, inbox);
     let mut step = 0;
+    let mut continued = 0;
+    let mut going_on = false;
     loop {
         step += 1;
         conversation.drop_old_pictures(KEPT_PICTURES);
         conversation.shorten_old_results();
-        let separate = !transcript.text.is_empty();
+        let separate = !transcript.text.is_empty() && !std::mem::take(&mut going_on);
         let mut begun = false;
-        let answered = conversation
-            .step(&mut |delta: &str| {
-                if separate && !begun {
-                    transcript.push("\n\n");
-                }
-                begun = true;
-                transcript.push(delta);
-            })
-            .await;
+        let mut waits = TRY_AGAIN_AFTER.iter();
+        let answered = loop {
+            let answered = conversation
+                .step(&mut |delta: &str| {
+                    if separate && !begun {
+                        transcript.push("\n\n");
+                    }
+                    begun = true;
+                    transcript.push(delta);
+                })
+                .await;
+            let least = answered.as_ref().err().and_then(|error| error.downcast_ref::<Retryable>()?.wait);
+            match (least.filter(|least| !begun && *least <= LONGEST_WAIT), waits.next()) {
+                (Some(least), Some(wait)) => tokio::time::sleep(least.max(*wait)).await,
+                _ => break answered,
+            }
+        };
         let turn = match answered {
             Err(error) if calls.already_answered(&transcript) => {
                 eprintln!("The bot's check ended early: {error:#}");
@@ -377,6 +395,20 @@ async fn drive<F: FnMut(AgentEvent) + Send>(
             }
             answered => answered?,
         };
+        if turn.cut && (turn.text.trim().is_empty() || !turn.calls.is_empty()) {
+            let raised = conversation.allow_longer();
+            if turn.calls.is_empty() {
+                ensure!(raised, "The model used up its reply length before it wrote an answer. Ask for something smaller, or choose another AI model for this bot.");
+                continue;
+            }
+        }
+        if turn.cut && turn.calls.is_empty() && continued < MAX_CONTINUED && !inbox.has_message() {
+            continued += 1;
+            going_on = true;
+            conversation.record(&turn, &[]);
+            conversation.add_messages(&[Message { role: "user".into(), text: GO_ON.into(), ..Message::default() }]);
+            continue;
+        }
         if turn.calls.is_empty() {
             let messages = inbox.take();
             conversation.record(&turn, &[]);
@@ -425,7 +457,7 @@ fn finished<F: FnMut(AgentEvent)>(
             id: call.id.clone(),
             name: call.name.clone(),
             ok,
-            output_preview: ollama::clip(&output, PREVIEW_BYTES).to_owned(),
+            output: output.clone(),
         });
     }
     (ToolStep { id: call.id, name: call.name, arguments: call.arguments, status, output }, ok)
@@ -490,7 +522,7 @@ async fn run_call<F: FnMut(AgentEvent) + Send>(
     };
     if model_call.arguments.is_err() {
         started(transcript, &call);
-        let output = "The arguments were not a valid JSON object, so the tool did not run. Call it again with valid JSON.";
+        let output = "The arguments were not a valid JSON object, so the tool did not run. Call it again with valid JSON, and split a long text over several calls.";
         return finished(transcript, call, StepStatus::Failed, output.into());
     }
     if policy.builtin_connector && call.name == CONNECTOR_TOOL {

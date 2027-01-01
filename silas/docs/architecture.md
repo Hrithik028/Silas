@@ -135,7 +135,7 @@ only chats, through `engine::reply`, with memory and skills as instructions.
   on_event: impl FnMut(AgentEvent) + Send) -> Result<AgentOutcome>`:
   `AgentRequest { connection, instructions, history, session_key, openai_default_model, autonomy,
   max_steps (default 12) }`.
-  `AgentEvent::{Delta(String), ToolStarted { id, name, arguments }, ToolFinished { id, name, ok, output_preview },
+  `AgentEvent::{Delta(String), ToolStarted { id, name, arguments }, ToolFinished { id, name, ok, output },
   Declined { id, name }}`. `AgentOutcome { text, steps: Vec<ToolStep>, connected_task }`.
   Approval: `AskEveryTime` asks for every call, `AskForRisky` only for `Risky`, `RunAlone` never.
   A declined call returns "The user declined this step." to the model. Tool output is clipped to 16 KiB.
@@ -146,7 +146,8 @@ only chats, through `engine::reply`, with memory and skills as instructions.
 
 ## app
 - `AppToolHost` per turn with tools:
-  Safe: `memory_save`, `memory_search`, `memory_forget`, `load_skill`, `list_chats`, `read_library_file`,
+  Safe: `memory_save`, `memory_search`, `memory_forget`, `load_skill`, `chat_search`, `list_chats`,
+  `read_library_file`,
   `gmail_search_confirmations`, `jobs_scan`.
   Risky: `create_chat`, `rename_chat`, `save_routine`, `open_browser` (application browser),
   `browser_read_jobs`.
@@ -446,3 +447,18 @@ app plugs in as tools, through built-in connectors or any MCP server.
 - Another program (an attached file's own app, the Codex program for pictures) gets a readable copy in `opened/`, which is
   emptied at every start.
 - Not encrypted: the files folder shared with the bots, written skills (`bots/<id>/skills`) and small settings files.
+
+# What a bot reads of its chat
+
+- `replies::history` sends at most 60 messages, dropping older ones 20 at a time so the start stays the same between
+  replies and providers can reuse it. `chat_search` finds the rest, in the bot's own chats and its groups.
+- The person's messages start with when they were sent, which also tells the bot the date. What Silas itself answered, such
+  as a job scan, is sent as an assistant message that says so, because it can hold text from outside.
+- `Message::steps` keeps a reply's newest 12 tool calls, shortened. The next request sends them back as tool calls: the
+  newest reply's as saved, the two before it shorter, older ones not at all. Groups and routine runs read none, and a run
+  that asks always (see email and webhook routines) saves none.
+- `running::Progress` follows a reply as it runs. Stop and a failure save what it had said and done, and Retry asks the bot
+  to carry on from there.
+- `agent::drive` sends a request again up to three times within a reply when the provider is busy or the connection drops
+  before any text (`Retryable::wait`), and lets a reply that reached its length limit go on up to four times. An account
+  without credit, and a local server that isn't running, fail at once.

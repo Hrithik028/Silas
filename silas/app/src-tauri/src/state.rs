@@ -178,7 +178,7 @@ pub fn new_id() -> String {
 }
 
 pub fn new_message(role: &str, text: String) -> Message {
-    Message { id: new_id(), role: role.to_owned(), kind: "text".into(), text, at: now_ms(), attachments: Vec::new(), reply_to: None, check: None }
+    Message { id: new_id(), role: role.to_owned(), kind: "text".into(), text, at: now_ms(), attachments: Vec::new(), reply_to: None, check: None, steps: Vec::new() }
 }
 
 pub fn text(error: anyhow::Error) -> String {

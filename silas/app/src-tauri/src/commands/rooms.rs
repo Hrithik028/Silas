@@ -6,11 +6,14 @@ use silas_core::model::{Autonomy, Bot, Message};
 use tauri::{AppHandle, Emitter, State};
 
 use crate::approval::AppApprover;
-use crate::commands::replies::{begin, check_tools, emit_done, emit_error, quoted, run_turn, save_or_resend, take_staged, turn, view, Work};
+use crate::commands::replies::{begin, check_tools, emit_done, emit_error, keep_cut_off, quoted, run_turn, save_or_resend, stop_reply, take_staged, turn, view, Work};
 use crate::dto::{speaker_prefix, MessageView, ReplyDone};
 use crate::host::AppToolHost;
 use crate::rooms::{self, Chain, Member, Notify, RoomSettings, RoomStatus, Step, StepOutcome};
 use crate::state::{lock, new_message, text, AppState, Res, Shared};
+
+/// Asks for the reply that a retry wants; some providers refuse a request that ends with a bot's message.
+const REPLY_AGAIN: &str = "The last reply above was cut off. Reply to the person's last message, without repeating what is already there.";
 
 fn members_of(state: &AppState, chat_id: &str) -> Res<Vec<Bot>> {
     let ws = state.ws();
@@ -101,6 +104,8 @@ async fn run_step(
         next.request.instructions = [next.request.instructions.trim(), prompt.as_str()].join("\n\n").trim().to_owned();
         if let Some(note) = rooms::step_prompt(&current, step, first) {
             next.request.history.push(new_message("user", note));
+        } else if next.request.history.last().is_some_and(|m| m.role != "user") {
+            next.request.history.push(new_message("user", REPLY_AGAIN.into()));
         }
         next
     };
@@ -116,7 +121,7 @@ async fn run_step(
     let answered = match reply {
         Ok(reply) if !reply.text.trim().is_empty() || !reply.files.is_empty() => {
             let stored = format!("{}{}", speaker_prefix(&bot.name), reply.text.trim_start());
-            match state.append(chat_id, Message { attachments: reply.files, check: reply.check, ..new_message("assistant", stored) }) {
+            match state.append(chat_id, Message { attachments: reply.files, check: reply.check, steps: reply.steps, ..new_message("assistant", stored) }) {
                 Ok(saved) => {
                     let message = Some(view(state, chat_id, &saved));
                     emit_done(app, ReplyDone { chat_id: chat_id.to_owned(), bot_id: Some(bot.id.clone()), message, actions: Vec::new(), more: true });
@@ -130,6 +135,7 @@ async fn run_step(
         }
         Ok(_) => false,
         Err(error) => {
+            keep_cut_off(app, state, chat_id);
             lock(failures).push(format!("{}: {error:#}", bot.name));
             false
         }
@@ -225,12 +231,10 @@ pub async fn room_status(shared: State<'_, Shared>, chat_id: String) -> Res<Room
 
 /// Stops the room's chain and notes how far it got; `None` when nothing was running.
 #[tauri::command]
-pub async fn room_stop(shared: State<'_, Shared>, chat_id: String) -> Res<Option<MessageView>> {
+pub async fn room_stop(app: AppHandle, shared: State<'_, Shared>, chat_id: String) -> Res<Option<MessageView>> {
     let state = shared.get()?;
     let handoffs = state.rooms.status(&chat_id).handoffs;
-    let stopped = state.replies.stop(&chat_id);
-    state.approvals.cancel_chat(&chat_id);
-    if !stopped {
+    if !stop_reply(&app, &state, &chat_id) {
         return Ok(None);
     }
     let note = match handoffs {

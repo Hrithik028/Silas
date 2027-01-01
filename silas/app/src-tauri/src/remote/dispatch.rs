@@ -76,7 +76,7 @@ pub async fn run(app: &AppHandle, command: &str, a: &Value) -> Res<Value> {
 
         "message_send" => out(replies::message_send(app, s(), arg(a, "chatId")?, arg(a, "text")?, arg(a, "attachments")?, arg(a, "replyTo")?).await),
         "group_send" => out(replies::group_send(app, s(), arg(a, "chatId")?, arg(a, "text")?, arg(a, "attachments")?, arg(a, "replyTo")?).await),
-        "reply_stop" => out(replies::reply_stop(s(), arg(a, "chatId")?).await),
+        "reply_stop" => out(replies::reply_stop(app, s(), arg(a, "chatId")?).await),
         "actions_resolve" => out(
             replies::actions_resolve(app, s(), arg(a, "chatId")?, arg(a, "actionId")?, arg(a, "approve")?).await,
         ),
@@ -98,7 +98,7 @@ pub async fn run(app: &AppHandle, command: &str, a: &Value) -> Res<Value> {
         "room_get" => out(rooms::room_get(s(), arg(a, "chatId")?).await),
         "room_save" => out(rooms::room_save(s(), arg(a, "chatId")?, arg(a, "settings")?).await),
         "room_status" => out(rooms::room_status(s(), arg(a, "chatId")?).await),
-        "room_stop" => out(rooms::room_stop(s(), arg(a, "chatId")?).await),
+        "room_stop" => out(rooms::room_stop(app, s(), arg(a, "chatId")?).await),
 
         "memory_list" => out(knowledge::memory_list(s(), arg(a, "botId")?).await),
         "memory_save" => out(knowledge::memory_save(s(), arg(a, "note")?).await),
